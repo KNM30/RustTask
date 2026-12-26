@@ -1,0 +1,149 @@
+//! Every process on its own line, with everything Windows says about it.
+
+use super::*;
+use crate::ui::format::*;
+use crate::ui::table::*;
+
+const COLS: &[Col] = &[
+    col("Name", 190.0), num("PID", 64.0), col("Status", 140.0), col("User", 110.0), num("CPU", 66.0), num("CPU time", 84.0), num("Memory", 88.0),
+    num("Threads", 72.0), num("Handles", 74.0), col("Architecture", 92.0), col("Description", 220.0),
+    hidden(num("Working set", 96.0)), hidden(num("Commit size", 96.0)), hidden(num("Session", 70.0)), hidden(num("Parent PID", 80.0)),
+    hidden(col("Priority", 100.0)), hidden(col("Elevated", 76.0)), hidden(num("GPU", 66.0)), hidden(col("GPU engine", 150.0)),
+    hidden(num("GPU memory", 96.0)), hidden(num("I/O total", 90.0)), hidden(col("Publisher", 180.0)), hidden(col("Command line", 360.0)), hidden(col("Path", 340.0)),
+];
+
+pub struct View {
+    table: Table,
+    selected: Option<ProcKey>,
+    reveal: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { table: Table::new("details", COLS, 0, false), selected: None, reveal: false }
+    }
+}
+
+fn order(c: usize, a: &Proc, b: &Proc) -> Ordering {
+    match c {
+        1 => a.pid().cmp(&b.pid()),
+        2 => b.status().cmp(a.status()),
+        3 => by_name(&a.info.user, &b.info.user),
+        4 => a.cpu.total_cmp(&b.cpu),
+        5 => a.cpu_time.cmp(&b.cpu_time),
+        6 => a.memory.cmp(&b.memory),
+        7 => a.threads.cmp(&b.threads),
+        8 => a.handles.cmp(&b.handles),
+        9 => a.info.arch.cmp(b.info.arch),
+        10 => by_name(&a.name, &b.name),
+        11 => a.working_set.cmp(&b.working_set),
+        12 => a.commit.cmp(&b.commit),
+        13 => a.session.cmp(&b.session),
+        14 => a.parent.cmp(&b.parent),
+        15 => a.base_priority.cmp(&b.base_priority),
+        16 => a.info.elevated.cmp(&b.info.elevated),
+        17 => a.gpu.total_cmp(&b.gpu),
+        18 => a.gpu_engine.cmp(&b.gpu_engine),
+        19 => a.gpu_memory.cmp(&b.gpu_memory),
+        20 => a.io_bytes.cmp(&b.io_bytes),
+        21 => by_name(&a.info.company, &b.info.company),
+        22 => by_name(&a.info.command, &b.info.command),
+        23 => by_name(&a.info.path, &b.info.path),
+        _ => by_name(&a.image, &b.image),
+    }
+    .then(a.pid().cmp(&b.pid()))
+}
+
+impl View {
+    pub fn reveal(&mut self, key: ProcKey) {
+        self.selected = Some(key);
+        self.reveal = true;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, s: &mut Shared, services: &mut services::View) {
+        let snap = s.snap.clone();
+        let p = s.p;
+        let mut rows: Vec<&Proc> = snap.procs.iter().filter(|x| s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, &x.info.user])).collect();
+        rows.sort_by(|a, b| if self.table.desc { order(self.table.sort, b, a) } else { order(self.table.sort, a, b) });
+        let find = |k: Option<ProcKey>| k.and_then(|k| rows.iter().position(|r| r.key == k));
+        let selected = find(self.selected);
+        if self.reveal && !rows.is_empty() {
+            self.reveal = false;
+            selected.into_iter().for_each(|i| self.table.reveal(i));
+        }
+        toolbar(ui, &p, "Details", |ui| {
+            let more = tool(ui, &p, glyph::COLUMNS, "Columns", true);
+            Popup::menu(&more).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_min_width(180.0);
+                ScrollArea::vertical().max_height(420.0).show(ui, |ui| self.table.column_menu(ui));
+            });
+            process_tools(ui, s, selected.map(|i| (vec![rows[i].key], rows[i].image.clone(), rows[i].efficiency)), "End task");
+        });
+        let tex: Vec<_> = rows.iter().map(|r| s.icons.get(&r.info.path)).collect();
+        let mem_total = snap.perf.memory.total.max(1) as f32;
+        let out = self.table.show(ui, &p, rows.len(), |_| String::new(), |_| true, selected, |row| {
+            let x = rows[row.index];
+            for (c, r) in row.cells() {
+                let n = |t: String| row.text(r, true, &t, p.text);
+                let t = |t: &str| row.text(r, false, t, p.text2);
+                match c {
+                    0 => {
+                        proc_icon(row, &p, r.left() + 10.0, tex[row.index]);
+                        text_at(row.painter, r.with_min_x(r.left() + 34.0), Align::Min, &x.image, body(), p.text);
+                    }
+                    1 => n(x.pid().to_string()),
+                    2 if x.status().is_empty() => t("Running"),
+                    2 => super::processes::status(row, r, &p, x),
+                    3 => t(if x.info.user.is_empty() { "—" } else { &x.info.user }),
+                    4 => {
+                        if x.pid() != 0 {
+                            row.heat(r, &p, x.cpu / 100.0);
+                        }
+                        n(percent(x.cpu))
+                    }
+                    5 => n(cpu_time(x.cpu_time)),
+                    6 => { row.heat(r, &p, x.memory as f32 / mem_total * 2.0); n(bytes(x.memory)) }
+                    7 => n(x.threads.to_string()),
+                    8 => n(x.handles.to_string()),
+                    9 => t(x.info.arch),
+                    10 => t(&x.name),
+                    11 => n(bytes(x.working_set)),
+                    12 => n(bytes(x.commit)),
+                    13 => n(x.session.to_string()),
+                    14 => n(x.parent.to_string()),
+                    15 => t(x.priority()),
+                    16 => t(match x.info.elevated { Some(true) => "Yes", Some(false) => "No", None => "—" }),
+                    17 => { row.heat(r, &p, x.gpu / 100.0); n(percent(x.gpu)) }
+                    18 => t(&x.gpu_engine),
+                    19 => n(bytes(x.gpu_memory)),
+                    20 => n(bytes(x.io_bytes)),
+                    21 => t(&x.info.company),
+                    22 => t(&x.info.command),
+                    _ => t(&x.info.path),
+                }
+            }
+        });
+        if rows.is_empty() {
+            empty(ui, &p, s, "Reading processes…");
+        }
+        if let Some((i, _)) = out.clicked.or(out.secondary) {
+            self.selected = Some(rows[i].key);
+        } else if out.response.clicked() {
+            self.selected = None;
+        }
+        if let Some(i) = navigate(ui, rows.len(), selected, |_| true) {
+            self.selected = Some(rows[i].key);
+            self.table.reveal(i);
+        }
+        if delete_pressed(ui, s) && let Some(i) = selected {
+            crate::ui::dialogs::end(s, vec![rows[i].key], rows[i].image.clone());
+        }
+        out.response.context_menu(|ui| {
+            let Some(i) = find(self.selected) else { return ui.close() };
+            if ui.button("End task").clicked() {
+                crate::ui::dialogs::end(s, vec![rows[i].key], rows[i].image.clone());
+            }
+            process_menu(ui, s, rows[i], None, Some(services));
+        });
+    }
+}
