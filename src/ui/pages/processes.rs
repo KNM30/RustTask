@@ -188,10 +188,8 @@ impl View {
                 Line::Group(g) => snap.procs[groups[*g].root].image.eq_ignore_ascii_case("explorer.exe"),
                 _ => false,
             })).map(|x| x.0.clone());
-            if let Some(keys) = explorer {
-                if tool(ui, &p, glyph::REFRESH, "Restart", true).clicked() {
-                    s.work(move || actions::restart_explorer(&keys));
-                }
+            if let Some(keys) = explorer && tool(ui, &p, glyph::REFRESH, "Restart", true).clicked() {
+                s.work(move || actions::restart_explorer(&keys));
             }
             process_tools(ui, s, sel, "End task");
         });

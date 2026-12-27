@@ -79,8 +79,10 @@ unsafe fn pixels(icon: HICON) -> Option<Pixels> {
         let size = bm.bmWidth;
         let read = |b: HBITMAP| -> Option<Vec<u8>> {
             let mut out = vec![0u8; (size * size * 4) as usize];
-            let mut head = BITMAPINFO::default();
-            head.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let mut head = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                ..Default::default()
+            };
             let dc = GetDC(None);
             let n = GetDIBits(dc, b, 0, size as u32, Some(out.as_mut_ptr() as _), &mut head, DIB_RGB_COLORS);
             ReleaseDC(None, dc);
@@ -92,8 +94,8 @@ unsafe fn pixels(icon: HICON) -> Option<Pixels> {
         _ = DeleteObject(info.hbmMask.into());
         let mut rgba = color?;
         // Old icons have no alpha channel; their mask says what is see-through.
-        let opaque = rgba.chunks_exact(4).all(|p| p[3] == 0);
-        for (n, p) in rgba.chunks_exact_mut(4).enumerate() {
+        let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+        for (n, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             p.swap(0, 2);
             if opaque {
                 p[3] = if mask.as_ref().is_some_and(|m| m[n * 4] != 0) { 0 } else { 255 };

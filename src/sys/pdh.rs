@@ -42,7 +42,7 @@ const FORMAT: PDH_FMT = PDH_FMT(PDH_FMT_DOUBLE.0 | NOCAP100);
 impl Counter {
     pub fn value(&self) -> Option<f64> {
         let mut v = PDH_FMT_COUNTERVALUE::default();
-        unsafe { (PdhGetFormattedCounterValue(self.0?, FORMAT, None, &mut v) == 0 && v.CStatus <= 1).then(|| v.Anonymous.doubleValue) }
+        unsafe { (PdhGetFormattedCounterValue(self.0?, FORMAT, None, &mut v) == 0 && v.CStatus <= 1).then_some(v.Anonymous.doubleValue) }
     }
 
     /// Every instance of a `(*)` counter.

@@ -8,7 +8,7 @@ RustTask is a lightweight Windows task manager: one native exe, egui on the glow
 
     cargo build                       # debug
     cargo build --release             # target/release/rusttask.exe, thin LTO, takes minutes from clean
-    cargo clippy --all-targets        # has 6 known style warnings; add none
+    cargo clippy --all-targets        # clean; keep it that way
     cargo test
     cargo test table::tests           # one module
     cargo test a_right_click_opens    # one test, by part of its name

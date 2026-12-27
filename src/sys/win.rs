@@ -126,7 +126,7 @@ impl Key {
 
     pub fn string(&self, name: &str) -> Option<String> {
         let (ty, d) = self.get(name)?;
-        (ty == REG_SZ || ty == REG_EXPAND_SZ).then(|| from_wide(&d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()))
+        (ty == REG_SZ || ty == REG_EXPAND_SZ).then(|| from_wide(&d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
     }
 
     pub fn dword(&self, name: &str) -> Option<u32> {
