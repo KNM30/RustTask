@@ -20,6 +20,7 @@ pub fn byte_rate(v: f64) -> String {
 }
 
 pub fn bit_rate(v: f64) -> String {
+    let v = v + 0.0; // an empty sum is -0.0
     if v >= 1e9 {
         format!("{:.1} Gbps", v / 1e9)
     } else if v >= 1e6 {
@@ -50,6 +51,7 @@ mod tests {
 
     #[test]
     fn units_step_up() {
+        assert_eq!(bit_rate(std::iter::empty::<f64>().sum()), "0 Kbps");
         assert_eq!(bytes(1), "1 KB");
         assert_eq!(bytes(1536 * 1024), "1.5 MB");
         assert_eq!(bytes(16 << 30), "16.0 GB");
