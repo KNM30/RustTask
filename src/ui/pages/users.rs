@@ -80,7 +80,6 @@ impl View {
                 s.dialog = Some(Dialog::Disconnect { id, user });
             }
         });
-        let tex: Vec<_> = lines.iter().map(|l| match l { Line::Proc(x) => s.icons.get(&x.info.path), _ => None }).collect();
         let open = &self.open;
         let out = self.table.show(ui, &p, lines.len(), |_| String::new(), |_| true, selected, |row| {
             let (own, one): (&[&Proc], _) = match &lines[row.index] {
@@ -97,7 +96,7 @@ impl View {
                         text_at(row.painter, q.with_min_x(q.left() + w + 7.0), Align::Min, &v.len().to_string(), small(), p.text3);
                     }
                     (0, Line::Proc(x)) => {
-                        proc_icon(row, &p, r.left() + 50.0, tex[row.index]);
+                        proc_icon(row, &p, r.left() + 50.0, s.icons.get(&x.info.path));
                         text_at(row.painter, r.with_min_x(r.left() + 74.0), Align::Min, &x.name, body(), p.text);
                     }
                     (1, Line::Session(u, _)) => row.text(r, false, u.state, p.text2),

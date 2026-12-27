@@ -44,14 +44,13 @@ impl View {
         });
         let max = |f: fn(&crate::sys::sampler::Usage) -> u64| snap.usage.iter().map(f).max().unwrap_or(1).max(1) as f32;
         let (cpu, io, net) = (max(|u| u.cpu_time), max(|u| u.io), max(|u| u.network));
-        let tex: Vec<_> = rows.iter().map(|r| s.icons.get(&r.path)).collect();
         let selected = self.selected.as_ref().and_then(|k| rows.iter().position(|r| r.path == *k));
         let out = self.table.show(ui, &p, rows.len(), |_| String::new(), |_| true, selected, |row| {
             let u = rows[row.index];
             for (c, r) in row.cells() {
                 match c {
                     0 => {
-                        proc_icon(row, &p, r.left() + 10.0, tex[row.index]);
+                        proc_icon(row, &p, r.left() + 10.0, s.icons.get(&u.path));
                         text_at(row.painter, r.with_min_x(r.left() + 34.0), Align::Min, &u.name, body(), p.text);
                     }
                     1 => { row.heat(r, &p, u.cpu_time as f32 / cpu * 0.6); row.text(r, true, &cpu_time(u.cpu_time), p.text) }

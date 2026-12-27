@@ -65,13 +65,12 @@ impl View {
                 switch = selected.map(|i| rows[i].clone());
             }
         });
-        let tex: Vec<_> = rows.iter().map(|r| s.icons.get(&r.path)).collect();
         let out = self.table.show(ui, &p, rows.len(), |_| String::new(), |_| true, selected, |row| {
             let e = rows[row.index];
             for (c, r) in row.cells() {
                 match c {
                     0 => {
-                        proc_icon(row, &p, r.left() + 10.0, tex[row.index]);
+                        proc_icon(row, &p, r.left() + 10.0, s.icons.get(&e.path));
                         text_at(row.painter, r.with_min_x(r.left() + 34.0), Align::Min, &e.name, body(), if e.enabled { p.text } else { p.text2 });
                     }
                     1 => row.text(r, false, if e.publisher.is_empty() { "—" } else { &e.publisher }, p.text2),

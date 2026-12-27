@@ -1,8 +1,10 @@
 //! Program icons, loaded on their own thread because Explorer's extractor may touch the disk.
 
 use super::win::wide;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -18,7 +20,7 @@ pub struct Pixels {
 pub struct Icons {
     ask: Sender<String>,
     got: Receiver<(String, Option<Pixels>)>,
-    cache: HashMap<String, Option<egui::TextureHandle>>,
+    cache: RefCell<HashMap<String, Option<egui::TextureHandle>>>,
 }
 
 impl Icons {
@@ -32,27 +34,30 @@ impl Icons {
                 if give.send((path, icon)).is_err() {
                     break;
                 }
-                ctx.request_repaint();
+                // Icons arrive in bursts; a short delay draws several at once.
+                ctx.request_repaint_after(Duration::from_millis(30));
             }
         });
-        Icons { ask, got, cache: HashMap::new() }
+        Icons { ask, got, cache: RefCell::default() }
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
         while let Ok((path, icon)) = self.got.try_recv() {
             let t = icon.map(|i| ctx.load_texture(&path, egui::ColorImage::from_rgba_unmultiplied([i.size; 2], &i.rgba), egui::TextureOptions::LINEAR));
-            self.cache.insert(path, t);
+            self.cache.get_mut().insert(path, t);
         }
     }
 
-    pub fn get(&mut self, path: &str) -> Option<egui::TextureId> {
+    /// Loads the icon on first use, so ask only for rows that are drawn.
+    pub fn get(&self, path: &str) -> Option<egui::TextureId> {
         if path.is_empty() {
             return None;
         }
-        if let Some(t) = self.cache.get(path) {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(t) = cache.get(path) {
             return t.as_ref().map(|t| t.id());
         }
-        self.cache.insert(path.into(), None);
+        cache.insert(path.into(), None);
         _ = self.ask.send(path.into());
         None
     }
@@ -102,6 +107,13 @@ unsafe fn pixels(icon: HICON) -> Option<Pixels> {
             }
         }
         Some(Pixels { size: size as usize, rgba })
+    }
+}
+
+#[cfg(test)]
+impl Icons {
+    pub fn asked(&self) -> usize {
+        self.cache.borrow().len()
     }
 }
 

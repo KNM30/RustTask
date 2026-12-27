@@ -204,12 +204,6 @@ impl View {
             6 => format!("{:.0}%", perf.gpus.iter().map(|g| g.total.last()).fold(0.0, f32::max)),
             _ => String::new(),
         };
-        // icons are asked for before drawing because the drawing closure only reads
-        let mut tex: HashMap<usize, Option<TextureId>> = HashMap::new();
-        for l in &lines {
-            let m = match l { Line::Group(g) => groups[*g].root, Line::Member(m) => *m, _ => continue };
-            tex.insert(m, s.icons.get(&snap.procs[m].info.path));
-        }
         let open = &self.open;
         let out = self.table.show(ui, &p, lines.len(), total, is_row, selected, |row| {
             let (proc_, sums_, group) = match &lines[row.index] {
@@ -231,8 +225,7 @@ impl View {
                             row.painter.text(pos2(x + 6.0, r.center().y), Align2::CENTER_CENTER, g, icon(9.0), p.text2);
                         }
                         x += if group.is_some() { 20.0 } else { 42.0 };
-                        let i = group.map_or_else(|| snap.procs.iter().position(|q| q.key == proc_.key).unwrap_or(0), |g| g.root);
-                        proc_icon(row, &p, x, tex.get(&i).copied().flatten());
+                        proc_icon(row, &p, x, s.icons.get(&proc_.info.path));
                         let r = r.with_min_x(x + 24.0);
                         let title = proc_.window.as_ref().filter(|_| group.is_none_or(|g| g.members.len() == 1)).map(|w| w.title.as_str()).filter(|t| !t.is_empty() && *t != proc_.name);
                         let mut w = text_at(row.painter, r, Align::Min, &proc_.name, body(), p.text);

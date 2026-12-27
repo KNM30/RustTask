@@ -402,7 +402,9 @@ fn app_windows() -> HashMap<u32, Window> {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
         unsafe {
             let map = &mut *(l.0 as *mut HashMap<u32, Window>);
-            if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+            let mut title = [0u16; 512];
+            // Reads the cached caption. GetWindowTextW would wait on the UI thread for RustTask's own window.
+            if !IsWindowVisible(h).as_bool() || InternalGetWindowText(h, &mut title) == 0 || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
                 return true.into();
             }
             if GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
@@ -431,12 +433,7 @@ fn app_windows() -> HashMap<u32, Window> {
                 }
                 pid = find.1;
             }
-            map.entry(pid).or_insert_with(|| {
-                let mut t = [0u16; 512];
-                // Reads the cached caption; never waits on the other process.
-                GetWindowTextW(h, &mut t);
-                Window { hwnd: h.0 as isize, title: from_wide(&t), hung: IsHungAppWindow(h).as_bool() }
-            });
+            map.entry(pid).or_insert_with(|| Window { hwnd: h.0 as isize, title: from_wide(&title), hung: IsHungAppWindow(h).as_bool() });
         }
         true.into()
     }
@@ -499,6 +496,29 @@ pub mod tests {
         let d = [(r"\Device\HarddiskVolume1".to_string(), "D:".to_string()), (r"\Device\HarddiskVolume10".into(), "C:".into())];
         assert_eq!(dos_path(r"\Device\HarddiskVolume10\a.exe", &d), r"C:\a.exe");
         assert_eq!(dos_path("Registry", &d), "");
+    }
+
+    #[test]
+    fn a_busy_window_of_our_own_is_listed_without_waiting() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        use windows::core::w;
+        let (made, ready) = channel();
+        let (finish, finished) = channel::<()>();
+        let owner = std::thread::spawn(move || unsafe {
+            // Off screen, and this thread never answers messages.
+            let h = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("RustTask busy test"), WS_POPUP | WS_VISIBLE, -32000, -32000, 10, 10, None, None, None, None).unwrap();
+            made.send(()).unwrap();
+            _ = finished.recv();
+            _ = DestroyWindow(h);
+        });
+        ready.recv().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || tx.send(app_windows()));
+        let map = rx.recv_timeout(Duration::from_secs(5));
+        drop(finish);
+        owner.join().unwrap();
+        assert_eq!(map.expect("waited on the busy window")[&std::process::id()].title, "RustTask busy test");
     }
 
     #[test]

@@ -79,7 +79,6 @@ impl View {
             });
             process_tools(ui, s, selected.map(|i| (vec![rows[i].key], rows[i].image.clone(), rows[i].efficiency)), "End task");
         });
-        let tex: Vec<_> = rows.iter().map(|r| s.icons.get(&r.info.path)).collect();
         let out = self.table.show(ui, &p, rows.len(), |_| String::new(), |_| true, selected, |row| {
             let x = rows[row.index];
             for (c, r) in row.cells() {
@@ -87,7 +86,7 @@ impl View {
                 let t = |t: &str| row.text(r, false, t, p.text2);
                 match c {
                     0 => {
-                        proc_icon(row, &p, r.left() + 10.0, tex[row.index]);
+                        proc_icon(row, &p, r.left() + 10.0, s.icons.get(&x.info.path));
                         text_at(row.painter, r.with_min_x(r.left() + 34.0), Align::Min, &x.image, body(), p.text);
                     }
                     1 => n(x.pid().to_string()),

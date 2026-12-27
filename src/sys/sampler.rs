@@ -52,7 +52,7 @@ pub struct Sampler {
     latest: Arc<Mutex<Arc<Snapshot>>>,
     /// Milliseconds between samples; 0 = paused.
     pub interval: Arc<AtomicU64>,
-    pub minimized: Arc<AtomicBool>,
+    minimized: Arc<AtomicBool>,
     wake: Sender<Msg>,
 }
 
@@ -60,6 +60,14 @@ enum Msg {
     Refresh,
     ClearUsage,
     Quit(Sender<()>),
+}
+
+/// Minimized, only the history needs feeding, and that can wait longer.
+const MINIMIZED_MS: u64 = 4000;
+
+/// Milliseconds until the next sample; 0 = paused.
+fn pause(interval: u64, minimized: bool) -> u64 {
+    if minimized && interval != 0 { interval.max(MINIMIZED_MS) } else { interval }
 }
 
 fn usage_file() -> PathBuf {
@@ -156,14 +164,15 @@ impl Sampler {
                     net_known: tracing,
                 });
                 if !m.load(Relaxed) {
-                    ctx.request_repaint();
+                    // With a delay egui draws one frame; a plain request draws two.
+                    ctx.request_repaint_after(Duration::from_millis(1));
                 }
                 if saved.elapsed() > Duration::from_secs(120) {
                     _ = std::fs::write(usage_file(), format_usage(&usage));
                     saved = Instant::now();
                 }
                 // The first rates need a second reading; don't make people wait a full interval for it.
-                let ms = if first { 250 } else { i.load(Relaxed) };
+                let ms = if first { 250 } else { pause(i.load(Relaxed), m.load(Relaxed)) };
                 first = false;
                 let msg = if ms == 0 { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { inbox.recv_timeout(Duration::from_millis(ms).saturating_sub(last.elapsed())) };
                 match msg {
@@ -191,6 +200,13 @@ impl Sampler {
         _ = self.wake.send(Msg::Refresh);
     }
 
+    /// Slows sampling down while minimized, and catches up at once when the window comes back.
+    pub fn set_minimized(&self, on: bool) {
+        if self.minimized.swap(on, Relaxed) && !on && self.interval.load(Relaxed) != 0 {
+            self.refresh();
+        }
+    }
+
     pub fn clear_usage(&self) {
         _ = self.wake.send(Msg::ClearUsage);
     }
@@ -207,6 +223,12 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimized_samples_slowly_but_stays_paused() {
+        assert_eq!([500, 1000, 4000, 0].map(|i| pause(i, true)), [4000, 4000, 4000, 0]);
+        assert_eq!([500, 1000, 4000, 0].map(|i| pause(i, false)), [500, 1000, 4000, 0]);
+    }
 
     #[test]
     fn usage_survives_a_restart_and_bad_lines() {

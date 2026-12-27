@@ -11,7 +11,6 @@ use crate::sys::sampler::{Sampler, Snapshot};
 use crate::sys::win::is_elevated;
 use egui::*;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -171,7 +170,6 @@ impl App {
             self.s.report(r);
             self.s.sampler.refresh();
         }
-        self.s.sampler.minimized.store(ctx.input(|i| i.viewport().minimized.unwrap_or(false)), Relaxed);
         // Holding Ctrl keeps the list still, as in Task Manager.
         if !ctx.input(|i| i.modifiers.ctrl) || self.s.snap.procs.is_empty() {
             self.s.snap = self.s.sampler.latest();
@@ -417,6 +415,11 @@ impl eframe::App for App {
         [0.0; 4]
     }
 
+    /// Unlike `ui`, this also runs while the window is minimized.
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.s.sampler.set_minimized(ctx.input(|i| i.viewport().minimized.unwrap_or(false)));
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.frame(ui);
     }
@@ -501,6 +504,14 @@ mod tests {
                 r.step(vec![]);
             }
         }
+    }
+
+    #[test]
+    fn only_visible_rows_ask_for_icons() {
+        let r = Rig::new(Page::Details, vec2(1080.0, 700.0));
+        let asked = r.app.s.icons.asked();
+        let rows = (700.0 / crate::ui::table::ROW) as usize;
+        assert!(asked > 0 && asked <= rows * 2, "{asked}"); // the list may shift between two samples
     }
 
     #[test]
