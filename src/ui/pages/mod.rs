@@ -140,7 +140,7 @@ pub fn process_menu(ui: &mut Ui, s: &mut Shared, proc_: &Proc, details: Option<&
         }
     }
     if ui.button("Create memory dump").clicked() {
-        let image = proc_.image.clone();
+        let image = proc_.info.image.clone();
         s.work(move || actions::dump(key, &image));
     }
     ui.separator();
@@ -161,7 +161,7 @@ pub fn process_menu(ui: &mut Ui, s: &mut Shared, proc_: &Proc, details: Option<&
         s.work(move || actions::show_in_explorer(&path));
     }
     if ui.button("Search online").clicked() {
-        let (i, n) = (proc_.image.clone(), proc_.info.description.clone());
+        let (i, n) = (proc_.info.image.clone(), proc_.info.description.clone());
         s.work(move || actions::search_online(&i, &n));
     }
     if ui.add_enabled(has, Button::new("Copy path")).clicked() {

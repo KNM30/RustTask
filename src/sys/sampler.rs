@@ -215,10 +215,10 @@ impl Sampler {
                     }
                     let bytes = net.get(&p.pid()).copied().unwrap_or(0);
                     p.net_rate = tracing.then_some(bytes as f64 * 8.0 / secs.max(0.001));
-                    if work.processes && p.image.eq_ignore_ascii_case("svchost.exe") && let Some(name) = hosted.get(&p.pid()) {
+                    if work.processes && p.info.image.eq_ignore_ascii_case("svchost.exe") && let Some(name) = hosted.get(&p.pid()) {
                         p.name.clone_from(name);
                     }
-                    if p.image == "Memory Compression" {
+                    if p.info.image == "Memory Compression" {
                         perf.perf.memory.compressed = p.working_set;
                     }
                     let (c, io) = if first { (0, 0) } else { p.delta };

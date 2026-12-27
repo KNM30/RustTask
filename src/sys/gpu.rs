@@ -44,23 +44,32 @@ pub struct GpuSampler {
     engines: HashMap<(u64, u32), (String, f64)>,
 }
 
-/// Instance names already taken apart. They repeat in every sample.
+/// PDH usually returns the same long UTF-16 names in the same order. Verify each
+/// slot before reusing it, since processes can exit or change the order at any tick.
 #[derive(Default)]
-struct Names(HashMap<Vec<u16>, Instance>);
+struct Names {
+    slots: Vec<(Vec<u16>, Instance)>,
+    next: usize,
+}
 
 impl Names {
     fn get(&mut self, name: &[u16]) -> &Instance {
-        if !self.0.contains_key(name) {
-            self.0.insert(name.into(), parse(&String::from_utf16_lossy(name)));
+        let index = self.next;
+        self.next += 1;
+        if index == self.slots.len() {
+            self.slots.push((name.into(), parse(&String::from_utf16_lossy(name))));
+        } else if self.slots[index].0 != name {
+            let (key, instance) = &mut self.slots[index];
+            key.clear();
+            key.extend_from_slice(name);
+            *instance = parse(&String::from_utf16_lossy(name));
         }
-        &self.0[name]
+        &self.slots[index].1
     }
 
-    /// Starts over once most names belong to processes that have ended.
-    fn trim(&mut self, live: usize) {
-        if self.0.len() > live * 2 + 256 {
-            self.0.clear();
-        }
+    fn finish(&mut self) {
+        self.slots.truncate(self.next);
+        self.next = 0;
     }
 }
 
@@ -121,9 +130,7 @@ impl GpuSampler {
         procs.clear();
         engines.clear();
         let (buf, names, gpus) = (&mut self.buf, &mut self.names, &self.gpus);
-        let mut live = 0;
         self.engine.read(buf, |name, v| {
-            live += 1;
             let i = names.get(name);
             let e = engines.entry((i.luid, i.engine)).or_insert_with(|| (friendly(&i.kind), 0.0));
             e.1 += v;
@@ -138,7 +145,6 @@ impl GpuSampler {
         });
         if display {
             self.process_memory.read(buf, |name, v| {
-                live += 1;
                 procs.entry(names.get(name).pid).or_default().memory += v as u64;
             });
         }
@@ -148,7 +154,7 @@ impl GpuSampler {
             m
         };
         let (dedicated, shared) = (memory(&self.dedicated), memory(&self.shared));
-        names.trim(live);
+        names.finish();
         for g in &mut self.gpus {
             // Several engines can share a type; like Task Manager, show the busiest of each.
             let mut by_type: HashMap<&str, f32> = HashMap::new();
@@ -222,15 +228,13 @@ mod tests {
     fn kept_names_match_and_do_not_pile_up() {
         let wide = |pid: u32| format!("pid_{pid}_luid_0x0_0x1_phys_0_eng_0_engtype_3D").encode_utf16().collect::<Vec<_>>();
         let mut n = Names::default();
-        for pid in [7, 8, 7] {
-            assert_eq!(n.get(&wide(pid)).pid, pid);
+        for pids in [vec![7, 8, 9], vec![7, 8, 9], vec![9, 7], vec![], vec![11]] {
+            for &pid in &pids {
+                assert_eq!(n.get(&wide(pid)).pid, pid);
+            }
+            n.finish();
+            assert_eq!(n.slots.len(), pids.len());
         }
-        assert_eq!(n.0.len(), 2);
-        (0..300).for_each(|p| _ = n.get(&wide(p)));
-        n.trim(100);
-        assert_eq!(n.0.len(), 300);
-        n.trim(10);
-        assert!(n.0.is_empty());
     }
 
     #[test]

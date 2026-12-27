@@ -1,6 +1,26 @@
 # RustTask performance comparison
 
-## Findings
+## CPU follow-up
+
+The earlier whole-process CPU measurements below disagreed. A controlled comparison found lower median sampler cycles in both optimized versions than in the original baseline. This rules out a consistent increase **in these sampling loops on this PC**. It does not establish a change in whole-app CPU usage. The earlier runs were short, included different numbers of samples, and accumulated CPU time in coarse 15.625 ms steps. The exact cause of the earlier discrepancy is unresolved.
+
+The follow-up stores image names and prior counters with each live process, keyed by PID and start time. It avoids decoding image names repeatedly and walks thread states only when needed. GPU counter lookup checks each UTF-16 name against the previous name at that position and reparses changed slots. Both caches drop inactive entries.
+
+### Median millions of CPU cycles per sample
+
+| Workload | Original ff9c444 | First pass 6b12025 | Follow-up | Change vs first pass |
+|---|---:|---:|---:|---:|
+| Processes | 26.878 | 25.971 | 25.245 | -2.8% |
+| Settings | 27.052 | 24.124 | 23.526 | -2.5% |
+| Minimized | 26.843 | 23.987 | 23.678 | -1.3% |
+
+The Windows process query alone took 18.6 to 18.8 million median cycles in the follow-up. Keeping it on every tick preserves CPU and I/O history. GPU counter processing dropped by 24.6 to 25.1% across the three modes. Process handling after the Windows query dropped by 7.6% on Processes and about 33% on Settings and while minimized.
+
+A temporary release harness compiled all three sampler loops into one binary. It ran each version once per round on the same thread, rotating which ran first. Each version had its own state, live Windows counters and 500 seeded history entries. Windows QueryThreadCycleTime measured from the start of collection through snapshot publication, excluding repaint, sleeping, startup, rendering and elevated network tracing. The table uses 36 rounds per mode after five warm-ups, with a 500 ms delay between rounds. A second workload with 60 measured rounds and a 15 ms delay gave reductions of 5.4%, 3.2% and 4.5% respectively. Minimized mode used the same test delay for comparison. The application still waits four seconds between minimized samples.
+
+These are per-sample comparisons. CPU frequency, live processes and counter changes affect absolute cycle counts. The benchmark instructions below run the original UI and elapsed-time test, which measures a different workload.
+
+## First pass findings
 
 Services showed the largest consistent reduction in median frame preparation time, down 65% sequentially and 58% side by side. App history improved by 30% and 22% respectively. The sequential 95th percentile increased on History, Users and Startup, so typical frame improvements do not guarantee smoother worst-case interaction.
 

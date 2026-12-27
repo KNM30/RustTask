@@ -68,7 +68,7 @@ impl View {
                 let mut list = vec![];
                 for (i, x) in snap.procs.iter().enumerate().filter(|(_, x)| x.session == u.id && x.pid() != 0) {
                     totals.add(x);
-                    if expanded && (hit || s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company])) {
+                    if expanded && (hit || s.matches(&[&x.name, &x.info.image, &x.pid().to_string(), &x.info.company])) {
                         list.push(i);
                     }
                 }

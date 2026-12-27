@@ -54,7 +54,7 @@ fn launcher(image: &str) -> bool {
 
 pub fn group(procs: &[Proc]) -> Vec<Group> {
     let by_pid: HashMap<u32, usize> = procs.iter().enumerate().map(|(i, p)| (p.pid(), i)).collect();
-    let launchers: Vec<_> = procs.iter().map(|p| launcher(&p.image)).collect();
+    let launchers: Vec<_> = procs.iter().map(|p| launcher(&p.info.image)).collect();
     let owner = |i: usize| -> Option<usize> {
         let c = &procs[i];
         let j = *by_pid.get(&c.parent)?;
@@ -138,7 +138,7 @@ fn order(c: usize, a: (&Proc, &Sum), b: (&Proc, &Sum)) -> Ordering {
         7 => s.engine.cmp(&t.engine),
         8 => p.pid().cmp(&q.pid()),
         9 => by_name(&p.info.company, &q.info.company),
-        10 => by_name(&p.image, &q.image),
+        10 => by_name(&p.info.image, &q.info.image),
         11 => by_name(&p.info.command, &q.info.command),
         _ => Ordering::Equal,
     }
@@ -165,7 +165,7 @@ impl View {
             .enumerate()
             .filter(|(_, g)| g.members.iter().any(|&m| {
                 let x = &snap.procs[m];
-                s.search.trim().is_empty() || s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, x.window.as_ref().map_or("", |w| &w.title)])
+                s.search.trim().is_empty() || s.matches(&[&x.name, &x.info.image, &x.pid().to_string(), &x.info.company, x.window.as_ref().map_or("", |w| &w.title)])
             }))
             .map(|(i, g)| (i, sum(g.members.iter().map(|&m| &snap.procs[m]))))
             .collect();
@@ -223,7 +223,7 @@ impl View {
         toolbar(ui, &p, "Processes", |ui| {
             let sel = selected.and_then(targets);
             let explorer = sel.as_ref().filter(|_| selected.is_some_and(|i| match &lines[i] {
-                Line::Group(g) => snap.procs[groups[*g].root].image.eq_ignore_ascii_case("explorer.exe"),
+                Line::Group(g) => snap.procs[groups[*g].root].info.image.eq_ignore_ascii_case("explorer.exe"),
                 _ => false,
             })).map(|x| x.0.clone());
             if let Some(keys) = explorer && tool(ui, &p, glyph::REFRESH, "Restart", true).clicked() {
@@ -284,7 +284,7 @@ impl View {
                     7 => row.text(r, false, &sums_.engine, p.text2),
                     8 => row.text(r, true, &proc_.pid().to_string(), p.text2),
                     9 => row.text(r, false, &proc_.info.company, p.text2),
-                    10 => row.text(r, false, &proc_.image, p.text2),
+                    10 => row.text(r, false, &proc_.info.image, p.text2),
                     _ => row.text(r, false, &proc_.info.command, p.text2),
                 }
             }

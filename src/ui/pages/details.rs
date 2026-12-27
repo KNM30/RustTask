@@ -51,7 +51,7 @@ fn order(c: usize, a: &Proc, b: &Proc) -> Ordering {
         21 => by_name(&a.info.company, &b.info.company),
         22 => by_name(&a.info.command, &b.info.command),
         23 => by_name(&a.info.path, &b.info.path),
-        _ => by_name(&a.image, &b.image),
+        _ => by_name(&a.info.image, &b.info.image),
     }
     .then(a.pid().cmp(&b.pid()))
 }
@@ -74,7 +74,7 @@ impl View {
         let indices = self.rows.get((SnapId::of(&snap), s.search.clone(), sort, desc), || {
             let mut rows: Vec<usize> = (0..snap.procs.len()).filter(|&i| {
                 let x = &snap.procs[i];
-                s.search.trim().is_empty() || s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, &x.info.user])
+                s.search.trim().is_empty() || s.matches(&[&x.name, &x.info.image, &x.pid().to_string(), &x.info.company, &x.info.user])
             }).collect();
             rows.sort_by(|&a, &b| {
                 let (a, b) = (&snap.procs[a], &snap.procs[b]);
@@ -95,7 +95,7 @@ impl View {
                 ui.set_min_width(180.0);
                 ScrollArea::vertical().max_height(420.0).show(ui, |ui| self.table.column_menu(ui));
             });
-            process_tools(ui, s, selected.map(|i| (vec![at(i).key], at(i).image.clone(), at(i).efficiency)), "End task");
+            process_tools(ui, s, selected.map(|i| (vec![at(i).key], at(i).info.image.clone(), at(i).efficiency)), "End task");
         });
         let out = self.table.show(ui, &p, indices.len(), |_| String::new(), |_| true, selected, |row| {
             let x = at(row.index);
@@ -105,7 +105,7 @@ impl View {
                 match c {
                     0 => {
                         proc_icon(row, &p, r.left() + 10.0, s.icons.get(&x.info.path));
-                        text_at(row.painter, r.with_min_x(r.left() + 34.0), Align::Min, &x.image, body(), p.text);
+                        text_at(row.painter, r.with_min_x(r.left() + 34.0), Align::Min, &x.info.image, body(), p.text);
                     }
                     1 => n(x.pid().to_string()),
                     2 if x.status().is_empty() => t("Running"),
@@ -152,12 +152,12 @@ impl View {
             self.table.reveal(i);
         }
         if delete_pressed(ui, s) && let Some(i) = selected {
-            crate::ui::dialogs::end(s, vec![at(i).key], at(i).image.clone());
+            crate::ui::dialogs::end(s, vec![at(i).key], at(i).info.image.clone());
         }
         out.response.context_menu(|ui| {
             let Some(i) = find(self.selected) else { return ui.close() };
             if ui.button("End task").clicked() {
-                crate::ui::dialogs::end(s, vec![at(i).key], at(i).image.clone());
+                crate::ui::dialogs::end(s, vec![at(i).key], at(i).info.image.clone());
             }
             process_menu(ui, s, at(i), None, Some(services));
         });

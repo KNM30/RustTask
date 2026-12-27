@@ -31,6 +31,7 @@ pub struct Window {
 
 #[derive(Default)]
 pub struct ProcInfo {
+    pub image: String,
     pub path: String,
     pub description: String,
     pub usage_key: String,
@@ -46,7 +47,6 @@ pub struct ProcInfo {
 pub struct Proc {
     pub key: ProcKey,
     pub parent: u32,
-    pub image: String,
     /// What to call it: file description, or the services a host runs.
     pub name: String,
     pub threads: u32,
@@ -148,16 +148,22 @@ struct NtThread {
 
 const _: () = assert!(size_of::<NtProcess>() == 0x100 && size_of::<NtThread>() == 0x50);
 
+struct Tracked {
+    info: Arc<ProcInfo>,
+    cpu_time: u64,
+    io_bytes: u64,
+    seen: bool,
+}
+
 #[derive(Default)]
 pub struct Processes {
     buf: Vec<u64>,
-    info: HashMap<ProcKey, Arc<ProcInfo>>,
+    tracked: HashMap<ProcKey, Tracked>,
     files: HashMap<String, (String, String)>,
     users: HashMap<Vec<u8>, String>,
     drives: Vec<(String, String)>,
     drives_at: Option<std::time::Instant>,
-    scratch: HashMap<ProcKey, (u64, u64)>,
-    last: HashMap<ProcKey, (u64, u64)>,
+    generation: bool,
 }
 
 impl Processes {
@@ -186,45 +192,45 @@ impl Processes {
         let mut windows = if display { app_windows() } else { HashMap::new() };
         let base = self.buf.as_ptr() as *const u8;
         let mut offset = 0usize;
-        let mut out = Vec::with_capacity(400);
-        let mut last = std::mem::take(&mut self.scratch);
-        last.clear();
-        last.reserve(self.last.len() + 16);
+        let first = self.tracked.is_empty();
+        let mut out = Vec::with_capacity(self.tracked.len().max(400));
+        // Flip the mark only on successful queries. All surviving entries have the previous mark.
+        self.generation = !self.generation;
+        let generation = self.generation;
+        let secs = seconds.max(0.001);
         loop {
             // The kernel filled the buffer with a chain of these, each followed by its threads.
-            let (p, image, suspended) = unsafe {
-                let p = &*(base.add(offset) as *const NtProcess);
-                let image = if p.name.Buffer.is_null() { String::new() } else {
-                    String::from_utf16_lossy(std::slice::from_raw_parts(p.name.Buffer.0, p.name.Length as usize / 2))
-                };
-                let t = std::slice::from_raw_parts(base.add(offset + size_of::<NtProcess>()) as *const NtThread, p.threads as usize);
-                (p, image, !t.is_empty() && t.iter().all(|t| t.state == 5 && t.wait_reason == 5))
+            let p = unsafe { &*(base.add(offset) as *const NtProcess) };
+            let suspended = display && p.threads != 0 && unsafe {
+                let threads = std::slice::from_raw_parts(base.add(offset + size_of::<NtProcess>()) as *const NtThread, p.threads as usize);
+                threads.iter().all(|t| t.state == 5 && t.wait_reason == 5)
             };
             let pid = p.pid as u32;
             let key = ProcKey { pid, start: p.create };
-            let image = if pid == 0 { "System Idle Process".into() } else { image };
             let cpu_time = (p.user + p.kernel) as u64;
             let io_bytes = p.bytes.iter().sum::<i64>() as u64;
-            // A process without an earlier reading started since then, so all of its counters are new.
-            // On the very first pass there is no interval and the rates stay zero.
-            let (c0, i0) = self.last.get(&key).copied().unwrap_or(if self.last.is_empty() { (cpu_time, io_bytes) } else { (0, 0) });
-            last.insert(key, (cpu_time, io_bytes));
-            let secs = seconds.max(0.001);
-            let info = match self.info.get(&key) {
-                Some(i) => i.clone(),
-                None => {
-                    let i = Arc::new(self.load_info(pid, &image));
-                    self.info.insert(key, i.clone());
-                    i
-                }
+            let (info, delta) = if let Some(old) = self.tracked.get_mut(&key) {
+                let delta = (cpu_time.saturating_sub(old.cpu_time), io_bytes.saturating_sub(old.io_bytes));
+                (old.cpu_time, old.io_bytes, old.seen) = (cpu_time, io_bytes, generation);
+                (old.info.clone(), delta)
+            } else {
+                let image = if pid == 0 {
+                    "System Idle Process".into()
+                } else if p.name.Buffer.is_null() {
+                    String::new()
+                } else {
+                    unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(p.name.Buffer.0, p.name.Length as usize / 2)) }
+                };
+                let info = Arc::new(self.load_info(pid, image));
+                self.tracked.insert(key, Tracked { info: info.clone(), cpu_time, io_bytes, seen: generation });
+                // For processes started since the first snapshot, all counters are new.
+                (info, if first { (0, 0) } else { (cpu_time, io_bytes) })
             };
-            let delta = (cpu_time.saturating_sub(c0), io_bytes.saturating_sub(i0));
             let efficiency = display && info.handle.as_ref().is_some_and(|h| efficiency_mode(h.0));
             out.push(Proc {
                 key,
                 parent: p.parent as u32,
-                name: if info.description.is_empty() { image.clone() } else { info.description.clone() },
-                image,
+                name: if info.description.is_empty() { info.image.clone() } else { info.description.clone() },
                 threads: p.threads,
                 handles: p.handles,
                 session: p.session,
@@ -251,14 +257,14 @@ impl Processes {
             }
             offset += p.next as usize;
         }
-        self.info.retain(|k, _| last.contains_key(k));
-        self.scratch = std::mem::replace(&mut self.last, last);
+        self.tracked.retain(|_, p| p.seen == generation);
         out
     }
 
-    fn load_info(&mut self, pid: u32, image: &str) -> ProcInfo {
+    fn load_info(&mut self, pid: u32, image: String) -> ProcInfo {
         if pid == 0 || pid == 4 {
             return ProcInfo {
+                image,
                 description: if pid == 4 { "System".into() } else { String::new() },
                 user: "SYSTEM".into(),
                 ..Default::default()
@@ -272,7 +278,7 @@ impl Processes {
         let path = self.image_path(pid);
         let (description, company) = if path.is_empty() { Default::default() } else {
             if self.files.len() >= 2048 && !self.files.contains_key(&path) {
-                let live: std::collections::HashSet<_> = self.info.values().map(|p| p.path.as_str()).collect();
+                let live: std::collections::HashSet<_> = self.tracked.values().map(|p| p.info.path.as_str()).collect();
                 self.files.retain(|file, _| live.contains(file.as_str()));
                 if self.files.len() >= 2048 { self.files.clear(); }
             }
@@ -283,6 +289,7 @@ impl Processes {
         ProcInfo {
             usage_key: path.to_lowercase(),
             description: if description.trim().is_empty() { image.trim_end_matches(".exe").into() } else { description.trim().into() },
+            image,
             company,
             user: h.and_then(|h| self.user(h)).unwrap_or_default(),
             command: h.and_then(command_line).unwrap_or_default(),
@@ -501,10 +508,10 @@ pub mod tests {
 
     pub fn fake(pid: u32, parent: u32, start: i64, image: &str) -> Proc {
         Proc {
-            key: ProcKey { pid, start }, parent, image: image.into(), name: image.into(), threads: 1, handles: 1, session: 1,
+            key: ProcKey { pid, start }, parent, name: image.into(), threads: 1, handles: 1, session: 1,
             base_priority: 8, memory: 10, working_set: 10, commit: 10, cpu_time: 0, io_bytes: 0, delta: (0, 0), cpu: 1.0, io_rate: 0.0,
             net_rate: None, gpu: 0.0, gpu_engine: String::new(), gpu_memory: 0, suspended: false, efficiency: false, window: None,
-            info: Arc::new(ProcInfo { path: format!(r"C:\Apps\{image}"), ..Default::default() }),
+            info: Arc::new(ProcInfo { image: image.into(), path: format!(r"C:\Apps\{image}"), ..Default::default() }),
         }
     }
 
@@ -542,6 +549,24 @@ pub mod tests {
         drop(finish);
         owner.join().unwrap();
         assert_eq!(map.expect("waited on the busy window")[&std::process::id()].title, "RustTask busy test");
+    }
+
+    #[test]
+    fn tracking_reuses_live_metadata_and_drops_stale_processes() {
+        let mut ps = Processes::default();
+        let pid = std::process::id();
+        let list = ps.collect(1.0, 1, true);
+        let me = list.iter().find(|p| p.pid() == pid).unwrap();
+        let stale = ProcKey { pid, start: me.key.start - 1 };
+        ps.tracked.insert(stale, Tracked {
+            info: me.info.clone(), cpu_time: u64::MAX, io_bytes: u64::MAX, seen: ps.generation,
+        });
+        let next = ps.collect(1.0, 1, false);
+        let still_here = next.iter().find(|p| p.key == me.key).unwrap();
+        assert!(Arc::ptr_eq(&me.info, &still_here.info));
+        assert!(!me.info.image.is_empty());
+        assert!(!ps.tracked.contains_key(&stale));
+        assert_eq!(ps.tracked.len(), next.len());
     }
 
     #[test]
