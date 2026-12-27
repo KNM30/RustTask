@@ -5,7 +5,7 @@ use super::pages::{self, details, history, performance, processes, services, sta
 use super::theme::{self, *};
 use super::widgets::*;
 use crate::settings::{Page, Settings, Tone};
-use crate::sys::actions::{self, Outcome};
+use crate::sys::actions::Outcome;
 use crate::sys::icons::Icons;
 use crate::sys::sampler::{Sampler, Snapshot};
 use crate::sys::win::is_elevated;
@@ -46,6 +46,10 @@ impl Shared {
             _ = tx.send(f());
             ctx.request_repaint();
         });
+    }
+
+    pub fn clear_history(&self) {
+        self.sampler.clear_usage(self.done_tx.clone());
     }
 
     pub fn report(&mut self, r: Outcome) {
@@ -216,7 +220,7 @@ impl App {
             self.s.search.clear();
             ctx.request_repaint();
         }
-        super::dialogs::show(&ctx, &mut self.s);
+        super::dialogs::show(&ctx, &mut self.s, &mut self.startup);
         self.toast(&ctx);
         resize_edges(ui, r);
     }
@@ -321,10 +325,7 @@ impl App {
         if !is_elevated() {
             y -= 37.0;
             if item(ui, y, glyph::SHIELD, "Run as administrator", false) {
-                match actions::restart_as_admin() {
-                    Ok(_) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-                    e => self.s.report(e),
-                }
+                self.s.dialog = Some(Dialog::Elevate);
             }
         }
         ui.painter().hline(r.left() + 12.0..=r.right() - 4.0, y - 8.0, Stroke::new(1.0, p.border));

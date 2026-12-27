@@ -1,6 +1,10 @@
 //! The background thread. It measures once per interval and hands the UI a finished snapshot, so
 //! drawing never waits on Windows.
 
+mod history;
+pub use history::Usage;
+use history::{KEEP, format_usage, parse_usage, trim_inactive, trim_usage};
+use super::actions::Outcome;
 use crate::settings::Page;
 use super::gpu::GpuSampler;
 use super::pdh::Pdh;
@@ -15,16 +19,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-/// Totals per program, collected while RustTask runs and kept between runs.
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct Usage {
-    pub name: String,
-    pub path: String,
-    pub cpu_time: u64,
-    pub io: u64,
-    pub network: u64,
-}
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -61,7 +55,7 @@ pub struct Sampler {
 enum Msg {
     Page(Page),
     Refresh,
-    ClearUsage,
+    ClearUsage(Sender<Outcome>),
     Quit(Sender<()>),
 }
 
@@ -77,40 +71,6 @@ fn usage_file() -> PathBuf {
     win::data_dir().join("history.tsv")
 }
 
-fn parse_usage(text: &str) -> HashMap<String, Usage> {
-    text.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            let [path, name, cpu, io, net] = f[..] else { return None };
-            let u = Usage { name: name.into(), path: path.into(), cpu_time: cpu.parse().ok()?, io: io.parse().ok()?, network: net.parse().ok()? };
-            Some((path.to_lowercase(), u))
-        })
-        .collect()
-}
-
-/// Programs kept from earlier runs. Installers and updaters run once from a new folder each time and
-/// would otherwise pile up.
-const KEEP: usize = 500;
-
-/// Forgets the programs that used the least processor time.
-fn trim_usage(m: &mut HashMap<String, Usage>) {
-    if m.len() > KEEP {
-        let mut all: Vec<_> = std::mem::take(m).into_iter().collect();
-        all.sort_by_key(|(_, u)| std::cmp::Reverse(u.cpu_time));
-        all.truncate(KEEP);
-        m.extend(all);
-    }
-}
-
-fn trim_inactive(usage: &mut HashMap<String, Usage>, protected: &std::collections::HashSet<String>) {
-    let mut cold: Vec<_> = usage.iter().filter(|(path, _)| !protected.contains(*path))
-        .map(|(path, u)| (u.cpu_time, path.clone())).collect();
-    cold.sort_unstable();
-    for (_, path) in cold.into_iter().take(usage.len().saturating_sub(KEEP)) {
-        usage.remove(&path);
-    }
-}
-
 fn host_names(rows: &[Service]) -> HashMap<u32, String> {
     let mut hosts = HashMap::new();
     for service in rows.iter().filter(|s| s.pid != 0) {
@@ -120,10 +80,6 @@ fn host_names(rows: &[Service]) -> HashMap<u32, String> {
         let name = if count == 1 { format!("Service Host: {}", s.display) } else { format!("Service Host: {} ({count} services)", s.group) };
         (pid, name)
     }).collect()
-}
-
-fn format_usage(m: &HashMap<String, Usage>) -> String {
-    m.values().map(|u| format!("{}\t{}\t{}\t{}\t{}\n", u.path, u.name.replace(['\t', '\n'], " "), u.cpu_time, u.io, u.network)).collect()
 }
 
 #[derive(Debug, PartialEq)]
@@ -180,6 +136,7 @@ impl Sampler {
             let mut recent = std::collections::HashSet::new();
             let (mut saved, mut slow) = (Instant::now(), None::<Instant>);
             let mut first = true;
+            let mut reset_history = false;
             loop {
                 let secs = last.elapsed().as_secs_f64();
                 last = Instant::now();
@@ -223,7 +180,7 @@ impl Sampler {
                     }
                     let (c, io) = if first { (0, 0) } else { p.delta };
                     let key = &p.info.usage_key;
-                    if !key.is_empty() && (c > 0 || io > 0 || bytes > 0) {
+                    if !reset_history && !key.is_empty() && (c > 0 || io > 0 || bytes > 0) {
                         if !recent.contains(key) { recent.insert(key.clone()); }
                         let u = match usage.get_mut(key) {
                             Some(u) => u,
@@ -233,6 +190,7 @@ impl Sampler {
                         (u.cpu_time, u.io, u.network) = (u.cpu_time + c, u.io + io, u.network + bytes);
                     }
                 }
+                reset_history = false;
                 if saved.elapsed() > Duration::from_secs(120) {
                     if usage.len() > KEEP {
                         recent.extend(list.iter().map(|p| p.info.usage_key.clone()));
@@ -280,7 +238,16 @@ impl Sampler {
                             slow = None;
                         }
                         Ok(Msg::Refresh) => slow = None,
-                        Ok(Msg::ClearUsage) => { usage.clear(); recent.clear(); }
+                        Ok(Msg::ClearUsage(reply)) => {
+                            let result = history::clear(&usage_file(), &mut usage, &mut recent);
+                            // The next delta spans activity before the deletion, especially while paused.
+                            if result.is_ok() {
+                                reset_history = true;
+                                saved = Instant::now();
+                            }
+                            _ = reply.send(result);
+                            ctx.request_repaint();
+                        }
                         Ok(Msg::Quit(done)) => {
                             _ = std::fs::write(usage_file(), format_usage(&usage));
                             if tracing { netmon::stop(); }
@@ -318,8 +285,10 @@ impl Sampler {
         }
     }
 
-    pub fn clear_usage(&self) {
-        _ = self.wake.send(Msg::ClearUsage);
+    pub fn clear_usage(&self, reply: Sender<Outcome>) {
+        if self.wake.send(Msg::ClearUsage(reply.clone())).is_err() {
+            _ = reply.send(Err("Couldn't delete app history. The sampler stopped.".into()));
+        }
     }
 
     /// Saves the history and ends the trace session.
@@ -349,35 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn recent_history_is_protected_during_trimming() {
-        let mut usage = (0..KEEP + 2).map(|i| (i.to_string(), Usage { cpu_time: i as u64, ..Default::default() })).collect();
-        trim_inactive(&mut usage, &["0".to_string()].into());
-        assert_eq!(usage.len(), KEEP);
-        assert!(usage.contains_key("0") && !usage.contains_key("1") && !usage.contains_key("2"));
-    }
-
-    #[test]
     fn minimized_samples_slowly_but_stays_paused() {
         assert_eq!([500, 1000, 4000, 0].map(|i| pause(i, true)), [4000, 4000, 4000, 0]);
         assert_eq!([500, 1000, 4000, 0].map(|i| pause(i, false)), [500, 1000, 4000, 0]);
-    }
-
-    #[test]
-    fn long_histories_lose_their_smallest_programs() {
-        let mut m: HashMap<_, _> = (0..KEEP as u64 + 20).map(|n| (n.to_string(), Usage { cpu_time: n, ..Default::default() })).collect();
-        trim_usage(&mut m);
-        assert_eq!((m.len(), m.values().map(|u| u.cpu_time).min()), (KEEP, Some(20)));
-        let before = m.clone();
-        trim_usage(&mut m);
-        assert_eq!(m, before);
-    }
-
-    #[test]
-    fn usage_survives_a_restart_and_bad_lines() {
-        let u = Usage { name: "A\tB".into(), path: r"C:\A.exe".into(), cpu_time: 5, io: 6, network: 7 };
-        let text = format_usage(&HashMap::from([("k".to_string(), u.clone())])) + "garbage\n1\t2\n";
-        let back = parse_usage(&text);
-        assert_eq!(back.len(), 1);
-        assert_eq!(back[r"c:\a.exe"], Usage { name: "A B".into(), ..u });
     }
 }

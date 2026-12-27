@@ -125,12 +125,20 @@ impl View {
             }
         });
         if let Some(e) = switch {
-            let r = startup::set_enabled(&e, !e.enabled);
-            if r.is_ok() && let Some(x) = self.entries.iter_mut().flatten().find(|x| id(x) == id(&e)) {
-                x.enabled = !e.enabled;
-                self.rows = Memo::default();
+            if e.machine_wide() {
+                s.dialog = Some(super::super::dialogs::Dialog::Startup(e));
+            } else {
+                self.apply_switch(s, e);
             }
-            s.report(r);
         }
+    }
+
+    pub fn apply_switch(&mut self, s: &mut Shared, e: Entry) {
+        let r = startup::set_enabled(&e, !e.enabled);
+        if r.is_ok() && let Some(x) = self.entries.iter_mut().flatten().find(|x| id(x) == id(&e)) {
+            x.enabled = !e.enabled;
+            self.rows = Memo::default();
+        }
+        s.report(r);
     }
 }

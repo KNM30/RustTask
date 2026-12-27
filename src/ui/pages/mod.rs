@@ -140,8 +140,7 @@ pub fn process_menu(ui: &mut Ui, s: &mut Shared, proc_: &Proc, details: Option<&
         }
     }
     if ui.button("Create memory dump").clicked() {
-        let image = proc_.info.image.clone();
-        s.work(move || actions::dump(key, &image));
+        s.dialog = Some(super::dialogs::Dialog::Dump { key, image: proc_.info.image.clone() });
     }
     ui.separator();
     if let Some(d) = details && ui.button("Go to details").clicked() {

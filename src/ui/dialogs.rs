@@ -3,7 +3,7 @@
 use super::app::Shared;
 use super::theme::*;
 use crate::sys::process::ProcKey;
-use crate::sys::{actions, users};
+use crate::sys::{actions, services, startup, users};
 use egui::*;
 
 pub enum Dialog {
@@ -14,6 +14,10 @@ pub enum Dialog {
     Affinity { key: ProcKey, name: String, mask: usize, system: usize },
     SignOut { id: u32, user: String },
     Disconnect { id: u32, user: String },
+    Dump { key: ProcKey, image: String },
+    Elevate,
+    Service { name: String, op: services::Op },
+    Startup(startup::Entry),
     ClearHistory,
 }
 
@@ -38,14 +42,12 @@ enum Answer {
     No,
 }
 
-pub fn show(ctx: &Context, s: &mut Shared) {
-    let Some(mut d) = s.dialog.take() else { return };
-    let p = s.p;
+fn prompt(ctx: &Context, p: Palette, d: &mut Dialog) -> Answer {
     let frame = Frame::popup(&ctx.global_style()).fill(p.popup).corner_radius(12).inner_margin(20);
     let r = Modal::new(Id::unique("dialog")).frame(frame).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.spacing_mut().item_spacing.y = 10.0;
-        match &mut d {
+        match d {
             Dialog::Run { command, admin, focus } => {
                 heading(ui, "Run new task");
                 note(ui, &p, "Type the name of a program, folder, document or web address.");
@@ -56,8 +58,8 @@ pub fn show(ctx: &Context, s: &mut Shared) {
                 ui.checkbox(admin, "Run as administrator");
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 let ready = !command.trim().is_empty();
-                match buttons(ui, &p, "Run", false, ready) {
-                    Answer::Wait if enter && ready => Answer::Yes,
+                match buttons(ui, &p, if *admin { "Run as administrator" } else { "Run" }, *admin, ready) {
+                    Answer::Wait if enter && ready && !*admin => Answer::Yes,
                     a => a,
                 }
             }
@@ -103,6 +105,32 @@ pub fn show(ctx: &Context, s: &mut Shared) {
                 note(ui, &p, "Their apps keep running. They can sign in again to continue.");
                 buttons(ui, &p, "Disconnect", false, true)
             }
+            Dialog::Dump { key, image } => {
+                heading(ui, &format!("Create a full memory dump of {image} (PID {})?", key.pid));
+                note(ui, &p, "The dump may contain passwords, access tokens and private documents. It will be saved in your temporary folder. Share it only with trusted recipients.");
+                buttons(ui, &p, "Create dump", true, true)
+            }
+            Dialog::Elevate => {
+                heading(ui, "Restart RustTask as administrator?");
+                note(ui, &p, "The entire app will have elevated access to services and other users’ processes until you close it.");
+                buttons(ui, &p, "Restart as administrator", true, true)
+            }
+            Dialog::Service { name, op } => {
+                let verb = match op {
+                    services::Op::Start => "Start",
+                    services::Op::Stop => "Stop",
+                    services::Op::Restart => "Restart",
+                };
+                heading(ui, &format!("{verb} service {name}?"));
+                note(ui, &p, "Changing a service can affect applications and other users on this PC.");
+                buttons(ui, &p, verb, true, true)
+            }
+            Dialog::Startup(entry) => {
+                let verb = if entry.enabled { "Disable" } else { "Enable" };
+                heading(ui, &format!("{verb} {} at sign-in?", entry.name));
+                note(ui, &p, "This changes startup settings for all users on this PC.");
+                buttons(ui, &p, verb, true, true)
+            }
             Dialog::ClearHistory => {
                 heading(ui, "Delete app history?");
                 note(ui, &p, "RustTask starts counting from zero again.");
@@ -111,16 +139,30 @@ pub fn show(ctx: &Context, s: &mut Shared) {
         }
     });
     match r.inner {
+        Answer::Wait if r.should_close() => Answer::No,
+        answer => answer,
+    }
+}
+
+pub fn show(ctx: &Context, s: &mut Shared, startup: &mut super::pages::startup::View) {
+    let Some(mut d) = s.dialog.take() else { return };
+    match prompt(ctx, s.p, &mut d) {
         Answer::Yes => match d {
             Dialog::Run { command, admin, .. } => s.work(move || actions::run(&command, admin)),
             Dialog::EndCritical { keys, name } | Dialog::EndTree { keys, name } => s.work(move || actions::end(&keys, &name)),
             Dialog::Affinity { key, mask, .. } => s.work(move || actions::set_affinity(key, mask)),
             Dialog::SignOut { id, .. } => s.work(move || users::sign_off(id)),
             Dialog::Disconnect { id, .. } => s.work(move || users::disconnect(id)),
-            Dialog::ClearHistory => s.sampler.clear_usage(),
+            Dialog::Dump { key, image } => s.work(move || actions::dump(key, &image)),
+            Dialog::Elevate => match actions::restart_as_admin() {
+                Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
+                e => s.report(e),
+            },
+            Dialog::Service { name, op } => s.work(move || services::control(&name, op)),
+            Dialog::Startup(entry) => startup.apply_switch(s, entry),
+            Dialog::ClearHistory => s.clear_history(),
         },
         Answer::No => {}
-        Answer::Wait if r.should_close() => {}
         Answer::Wait => s.dialog = Some(d),
     }
 }
@@ -148,4 +190,37 @@ fn buttons(ui: &mut Ui, p: &Palette, yes: &str, danger: bool, enabled: bool) -> 
         }
     });
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Exercise the modal without dispatching any real Windows operations.
+    #[test]
+    fn sensitive_prompts_wait_for_confirmation_and_allow_escape() {
+        for mut dialog in [
+            Dialog::Dump { key: ProcKey { pid: 42, start: 123 }, image: "example.exe".into() },
+            Dialog::Elevate,
+            Dialog::Run { command: "example.exe".into(), admin: true, focus: true },
+            Dialog::Service { name: "example".into(), op: services::Op::Restart },
+            Dialog::ClearHistory,
+        ] {
+            let ctx = Context::default();
+            install_fonts(&ctx);
+            let mut frame = |key: Option<Key>| {
+                let mut input = RawInput { focused: true, ..Default::default() };
+                if let Some(key) = key {
+                    input.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                }
+                let mut answer = Answer::Wait;
+                ctx.run_ui(input, |_| answer = prompt(&ctx, Palette::new(true, false), &mut dialog)).textures_delta.clear();
+                answer
+            };
+            assert!(matches!(frame(None), Answer::Wait));
+            assert!(matches!(frame(None), Answer::Wait));
+            assert!(matches!(frame(Some(Key::Enter)), Answer::Wait));
+            assert!(matches!(frame(Some(Key::Escape)), Answer::No));
+        }
+    }
 }

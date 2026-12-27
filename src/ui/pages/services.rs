@@ -1,5 +1,5 @@
 use super::*;
-use crate::sys::services::{self as sc, Op, Service};
+use crate::sys::services::{Op, Service};
 use crate::ui::table::*;
 
 const COLS: &[Col] = &[col("Name", 190.0), col("Description", 250.0), num("PID", 70.0), col("Status", 110.0), col("Group", 180.0)];
@@ -50,8 +50,7 @@ impl View {
             selected.into_iter().for_each(|i| self.table.reveal(i));
         }
         let act = |s: &mut Shared, name: &str, op: Op| {
-            let name = name.to_string();
-            s.work(move || sc::control(&name, op));
+            s.dialog = Some(super::super::dialogs::Dialog::Service { name: name.into(), op });
         };
         toolbar(ui, &p, "Services", |ui| {
             if tool(ui, &p, glyph::OPEN, "Open Services", true).clicked() {

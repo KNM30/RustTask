@@ -37,6 +37,12 @@ pub struct Entry {
     switch: Switch,
 }
 
+impl Entry {
+    pub fn machine_wide(&self) -> bool {
+        matches!(self.switch, Switch::Approved(true, ..))
+    }
+}
+
 fn root(machine: bool) -> HKEY {
     if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }
 }
@@ -181,6 +187,19 @@ pub fn set_enabled(e: &Entry, on: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_machine_startup_switches_affect_all_users() {
+        let mut e = Entry {
+            name: "Test".into(), publisher: String::new(), path: String::new(), command: String::new(),
+            source: "Run", enabled: true, switch: Switch::Approved(true, "Run", "Test".into()),
+        };
+        assert!(e.machine_wide());
+        e.switch = Switch::Approved(false, "Run", "Test".into());
+        assert!(!e.machine_wide());
+        e.switch = Switch::Packaged("Test".into());
+        assert!(!e.machine_wide());
+    }
 
     #[test]
     fn records_match_what_task_manager_writes() {

@@ -127,7 +127,7 @@ impl Key {
     pub fn create(root: HKEY, path: &str) -> windows::core::Result<Key> {
         let mut k = HKEY::default();
         unsafe {
-            RegCreateKeyExW(root, PCWSTR(wide(path).as_ptr()), None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, None, &mut k, None).ok()?;
+            RegCreateKeyExW(root, PCWSTR(wide(path).as_ptr()), None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut k, None).ok()?;
         }
         Ok(Key(k))
     }

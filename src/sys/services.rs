@@ -104,12 +104,21 @@ pub enum Op {
     Restart,
 }
 
+impl Op {
+    fn access(self) -> u32 {
+        SERVICE_QUERY_STATUS | match self {
+            Op::Start => SERVICE_START,
+            Op::Stop => SERVICE_STOP,
+            Op::Restart => SERVICE_START | SERVICE_STOP,
+        }
+    }
+}
+
 pub fn control(name: &str, op: Op) -> Outcome {
     let start = op != Op::Stop;
     let stop = op != Op::Start;
-    let access = SERVICE_QUERY_STATUS | if start { SERVICE_START } else { 0 } | if stop { SERVICE_STOP } else { 0 };
     let scm = manager(SC_MANAGER_CONNECT).map_err(|e| explain(&e))?;
-    let s = unsafe { OpenServiceW(scm.0, PCWSTR(wide(name).as_ptr()), access) }.map(Sc).map_err(|e| explain(&e))?;
+    let s = unsafe { OpenServiceW(scm.0, PCWSTR(wide(name).as_ptr()), op.access()) }.map(Sc).map_err(|e| explain(&e))?;
     if stop {
         let mut st = SERVICE_STATUS::default();
         unsafe { ControlService(s.0, SERVICE_CONTROL_STOP, &mut st) }.map_err(|e| explain(&e))?;
@@ -124,6 +133,14 @@ pub fn control(name: &str, op: Op) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn service_access_is_limited_to_the_requested_operation() {
+        use super::*;
+        assert_eq!(Op::Start.access(), SERVICE_QUERY_STATUS | SERVICE_START);
+        assert_eq!(Op::Stop.access(), SERVICE_QUERY_STATUS | SERVICE_STOP);
+        assert_eq!(Op::Restart.access(), SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP);
+    }
+
     #[test]
     fn lists_services_with_state_and_group() {
         let l = super::list(&mut Default::default());
