@@ -49,35 +49,46 @@ const SECTIONS: [&str; 3] = ["Apps", "Background processes", "Windows processes"
 /// These start everything else, so being their child says nothing about belonging together.
 fn launcher(image: &str) -> bool {
     ["explorer.exe", "services.exe", "svchost.exe", "wininit.exe", "winlogon.exe", "csrss.exe", "smss.exe", "system", "system idle process", "sihost.exe", "userinit.exe", "runtimebroker.exe", "taskhostw.exe", "dwm.exe", "lsass.exe"]
-        .contains(&image.to_lowercase().as_str())
+        .iter().any(|name| image.eq_ignore_ascii_case(name))
 }
 
 pub fn group(procs: &[Proc]) -> Vec<Group> {
     let by_pid: HashMap<u32, usize> = procs.iter().enumerate().map(|(i, p)| (p.pid(), i)).collect();
+    let launchers: Vec<_> = procs.iter().map(|p| launcher(&p.image)).collect();
     let owner = |i: usize| -> Option<usize> {
         let c = &procs[i];
         let j = *by_pid.get(&c.parent)?;
         let p = &procs[j];
         // An older child means the parent's id was reused.
-        if j == i || p.key.start > c.key.start || launcher(&p.image) {
+        if j == i || p.key.start > c.key.start || launchers[j] {
             return None;
         }
         // A window of its own makes it an app, unless it is another copy of the same program.
         (c.window.is_none() || (c.info.path == p.info.path && !c.info.path.is_empty())).then_some(j)
     };
     let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut roots = vec![None; procs.len()];
+    let mut path = Vec::new();
     for i in (0..procs.len()).filter(|&i| procs[i].pid() != 0) {
         let mut root = i;
-        while let Some(j) = owner(root) {
+        while roots[root].is_none() {
+            // Mark as visited before following the parent, even for malformed cycles.
+            roots[root] = Some(root);
+            path.push(root);
+            let Some(j) = owner(root) else { break };
             root = j;
         }
+        root = roots[root].unwrap();
+        for m in path.drain(..) { roots[m] = Some(root); }
         groups.entry(root).or_default().push(i);
     }
     let windir = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()).to_lowercase() + "\\";
     let mut out: Vec<Group> = groups
         .into_iter()
         .map(|(root, mut members)| {
-            members.sort_by_key(|&m| (m != root, procs[m].name.to_lowercase(), procs[m].pid()));
+            members.sort_by(|&a, &b| (a != root).cmp(&(b != root))
+                .then_with(|| by_name(&procs[a].name, &procs[b].name))
+                .then_with(|| procs[a].pid().cmp(&procs[b].pid())));
             let path = &procs[root].info.path;
             let section = if members.iter().any(|&m| procs[m].window.is_some()) { 0 } else if path.is_empty() || path.to_lowercase().starts_with(&windir) { 2 } else { 1 };
             Group { root, members, section }
@@ -154,15 +165,16 @@ impl View {
             .enumerate()
             .filter(|(_, g)| g.members.iter().any(|&m| {
                 let x = &snap.procs[m];
-                s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, x.window.as_ref().map_or("", |w| &w.title)])
+                s.search.trim().is_empty() || s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, x.window.as_ref().map_or("", |w| &w.title)])
             }))
             .map(|(i, g)| (i, sum(g.members.iter().map(|&m| &snap.procs[m]))))
             .collect();
         order_.sort_by(|a, b| {
             let (g, h) = (&groups[a.0], &groups[b.0]);
             let sections = if s.settings.group { g.section.cmp(&h.section) } else { Ordering::Equal };
+            if !sections.is_eq() { return sections; }
             let o = order(self.table.sort, (&snap.procs[g.root], &a.1), (&snap.procs[h.root], &b.1));
-            sections.then(if self.table.desc { o.reverse() } else { o })
+            if self.table.desc { o.reverse() } else { o }
         });
         let sums: HashMap<usize, Sum> = order_.iter().cloned().collect();
         let mut lines = vec![];
@@ -343,6 +355,17 @@ pub fn status(row: &Row, r: Rect, p: &Palette, x: &Proc) {
 mod tests {
     use super::*;
     use crate::sys::process::{Window, tests::fake};
+
+    #[test]
+    fn grouping_resolves_deep_chains_and_equal_time_cycles() {
+        let mut list: Vec<_> = (1..=500).rev().map(|pid| fake(pid, pid - 1, pid as i64, "helper.exe")).collect();
+        let groups = group(&list);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members.len(), 500);
+        assert_eq!(list[groups[0].root].pid(), 1);
+        list = vec![fake(1, 2, 1, "a"), fake(2, 1, 1, "b")];
+        assert_eq!(group(&list)[0].members.len(), 2);
+    }
 
     #[test]
     fn helpers_join_their_app_and_apps_stand_alone() {

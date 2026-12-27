@@ -26,6 +26,8 @@ pub struct Shared {
     pub snap: Arc<Snapshot>,
     pub icons: Icons,
     pub search: String,
+    query: String,
+    last_search: String,
     pub settings: Settings,
     pub sampler: Sampler,
     pub dialog: Option<Dialog>,
@@ -57,8 +59,8 @@ impl Shared {
 
     /// Case-insensitive match of the search box against any of `fields`.
     pub fn matches(&self, fields: &[&str]) -> bool {
-        let q = self.search.trim().to_lowercase();
-        q.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&q))
+        let q = self.query.as_str();
+        q.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(q))
     }
 }
 
@@ -108,7 +110,9 @@ impl App {
                 snap: Default::default(),
                 icons: Icons::new(ctx.clone()),
                 search: String::new(),
-                sampler: Sampler::start(ctx.clone(), settings.interval),
+                query: String::new(),
+                last_search: String::new(),
+                sampler: Sampler::start(ctx.clone(), settings.interval, start.unwrap_or(settings.start_page)),
                 settings,
                 dialog: None,
                 go: None,
@@ -185,6 +189,11 @@ impl App {
         let panel = Rect::from_min_max(pos2(side.right() + 10.0, bar.bottom()), r.max - vec2(10.0, 10.0));
         self.title_bar(ui, bar);
         self.sidebar(ui, side, wide);
+        self.s.sampler.set_page(self.page);
+        if self.s.last_search != self.s.search {
+            self.s.last_search.clone_from(&self.s.search);
+            self.s.query = self.s.search.trim().to_lowercase();
+        }
 
         ui.painter().rect(panel, 11, p.panel, Stroke::new(1.0, p.border), StrokeKind::Inside);
         let foot = Rect::from_min_max(pos2(panel.left(), panel.bottom() - 32.0), panel.max);
@@ -611,5 +620,36 @@ mod tests {
         }
         r.step(vec![]);
         assert!(r.app.s.toast.as_ref().is_some_and(|t| !t.error && t.text.contains("PING.EXE")), "{:?}", r.app.s.toast.as_ref().map(|t| &t.text));
+    }
+
+    /// Run in release mode with an isolated LOCALAPPDATA and one test thread.
+    #[test]
+    #[ignore]
+    fn benchmark_pages() {
+        let mut r = Rig::new(Page::Processes, vec2(1200.0, 800.0));
+        for page in [Page::Processes, Page::Services, Page::Users, Page::History, Page::Startup, Page::Settings] {
+            r.app.page = page;
+            r.step(vec![]);
+            std::thread::sleep(Duration::from_millis(650));
+            for _ in 0..15 { r.step(vec![]); }
+            let mut times = vec![];
+            for i in 0..300 {
+                let t = Instant::now();
+                r.step(vec![Event::PointerMoved(pos2(500.0, 150.0 + (i % 100) as f32))]);
+                times.push(t.elapsed().as_nanos());
+            }
+            times.sort_unstable();
+            println!("{page:?} frame ns median {} p95 {}", times[150], times[285]);
+        }
+        for page in [Page::Processes, Page::Settings] {
+            println!("sampling {page:?}");
+            r.app.page = page;
+            r.step(vec![]);
+            std::thread::sleep(Duration::from_secs(8));
+        }
+        println!("sampling minimized");
+        r.app.s.sampler.set_minimized(true);
+        std::thread::sleep(Duration::from_secs(18));
+        r.app.s.sampler.quit();
     }
 }

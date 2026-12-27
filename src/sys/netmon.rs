@@ -30,13 +30,33 @@ fn props() -> Props {
     x
 }
 
+// ProcessTrace dispatches the records and the end-of-buffer callback on its consumer thread.
+thread_local! {
+    static BATCH: std::cell::RefCell<HashMap<u32, u64>> = Default::default();
+}
+
+unsafe extern "system" fn flush(_: *mut EVENT_TRACE_LOGFILEW) -> u32 {
+    publish(&BYTES);
+    1
+}
+
+fn publish(target: &Mutex<HashMap<u32, u64>>) {
+    BATCH.with_borrow_mut(|batch| {
+        if batch.is_empty() { return; }
+        let mut bytes = target.lock().unwrap();
+        for (pid, count) in batch.drain() {
+            *bytes.entry(pid).or_default() += count;
+        }
+    });
+}
+
 unsafe extern "system" fn on_event(e: *mut EVENT_RECORD) {
     unsafe {
         let e = &*e;
         // send and receive, TCP and UDP, over IPv4 and IPv6; each begins with process id and size
         if matches!(e.EventHeader.EventDescriptor.Id, 10 | 11 | 26 | 27 | 42 | 43 | 58 | 59) && e.UserDataLength >= 8 {
             let d = e.UserData as *const u32;
-            *BYTES.lock().unwrap().entry(d.read_unaligned()).or_default() += d.add(1).read_unaligned() as u64;
+            BATCH.with_borrow_mut(|batch| *batch.entry(d.read_unaligned()).or_default() += d.add(1).read_unaligned() as u64);
         }
     }
 }
@@ -60,6 +80,7 @@ pub fn start() -> bool {
         let mut name = wide(SESSION);
         let mut log = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(name.as_mut_ptr()), ..Default::default() };
         log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+        log.BufferCallback = Some(flush);
         log.Anonymous2.EventRecordCallback = Some(on_event);
         let t = OpenTraceW(&mut log);
         if t.Value != u64::MAX {
@@ -76,6 +97,27 @@ pub fn stop() {
 }
 
 /// Bytes per process since the last call.
-pub fn take() -> HashMap<u32, u64> {
-    std::mem::take(&mut *BYTES.lock().unwrap())
+pub fn take(out: &mut HashMap<u32, u64>) {
+    out.clear();
+    std::mem::swap(out, &mut *BYTES.lock().unwrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_merges_repeated_pids_and_filters_events() {
+        let mut event = EVENT_RECORD { UserDataLength: 8, ..Default::default() };
+        let mut payload = [123u32, 90u32];
+        event.UserData = payload.as_mut_ptr().cast();
+        for id in [10, 11, 99] {
+            event.EventHeader.EventDescriptor.Id = id;
+            unsafe { on_event(&mut event); }
+        }
+        let totals = Mutex::new(HashMap::from([(123, 20)]));
+        publish(&totals);
+        publish(&totals);
+        assert_eq!(totals.into_inner().unwrap()[&123], 200);
+    }
 }

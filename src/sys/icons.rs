@@ -17,10 +17,18 @@ pub struct Pixels {
     pub rgba: Vec<u8>,
 }
 
+const MAX_ICONS: usize = 512;
+
+struct CachedIcon {
+    texture: Option<egui::TextureHandle>,
+    used: u64,
+}
+
 pub struct Icons {
+    clock: std::cell::Cell<u64>,
     ask: Sender<String>,
     got: Receiver<(String, Option<Pixels>)>,
-    cache: RefCell<HashMap<String, Option<egui::TextureHandle>>>,
+    cache: RefCell<HashMap<String, CachedIcon>>,
 }
 
 impl Icons {
@@ -38,13 +46,13 @@ impl Icons {
                 ctx.request_repaint_after(Duration::from_millis(30));
             }
         });
-        Icons { ask, got, cache: RefCell::default() }
+        Icons { clock: Default::default(), ask, got, cache: RefCell::default() }
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
         while let Ok((path, icon)) = self.got.try_recv() {
-            let t = icon.map(|i| ctx.load_texture(&path, egui::ColorImage::from_rgba_unmultiplied([i.size; 2], &i.rgba), egui::TextureOptions::LINEAR));
-            self.cache.get_mut().insert(path, t);
+            let Some(entry) = self.cache.get_mut().get_mut(&path) else { continue };
+            entry.texture = icon.map(|i| ctx.load_texture(&path, egui::ColorImage::from_rgba_unmultiplied([i.size; 2], &i.rgba), egui::TextureOptions::LINEAR));
         }
     }
 
@@ -54,10 +62,16 @@ impl Icons {
             return None;
         }
         let mut cache = self.cache.borrow_mut();
-        if let Some(t) = cache.get(path) {
-            return t.as_ref().map(|t| t.id());
+        let used = self.clock.get() + 1;
+        self.clock.set(used);
+        if let Some(entry) = cache.get_mut(path) {
+            entry.used = used;
+            return entry.texture.as_ref().map(|t| t.id());
         }
-        cache.insert(path.into(), None);
+        if cache.len() >= MAX_ICONS && let Some(oldest) = cache.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone()) {
+            cache.remove(&oldest);
+        }
+        cache.insert(path.into(), CachedIcon { texture: None, used });
         _ = self.ask.send(path.into());
         None
     }
@@ -119,6 +133,19 @@ impl Icons {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cache_evicts_the_least_recently_requested_icon() {
+        use super::*;
+        let (ask, _requests) = channel();
+        let mut icons = Icons { clock: Default::default(), ask, got: channel().1, cache: Default::default() };
+        for i in 0..MAX_ICONS { icons.get(&i.to_string()); }
+        icons.get("0");
+        icons.get("new");
+        assert_eq!(icons.asked(), MAX_ICONS);
+        assert!(!icons.cache.get_mut().contains_key("1"));
+        assert!(icons.cache.get_mut().contains_key("0"));
+    }
+
     #[test]
     fn explorer_has_an_icon() {
         let p = super::load(r"C:\Windows\explorer.exe").unwrap();

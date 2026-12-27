@@ -7,6 +7,7 @@ const COLS: &[Col] = &[col("Name", 230.0), col("Publisher", 190.0), col("Status"
 
 pub struct View {
     table: Table,
+    rows: Memo<(String, usize, bool), Vec<usize>>,
     entries: Option<Vec<Entry>>,
     loading: Option<Receiver<Vec<Entry>>>,
     selected: Option<String>,
@@ -14,7 +15,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { table: Table::new("startup", COLS, 0, false), entries: None, loading: None, selected: None }
+        View { rows: Memo::default(), table: Table::new("startup", COLS, 0, false), entries: None, loading: None, selected: None }
     }
 }
 
@@ -25,6 +26,7 @@ fn id(e: &Entry) -> String {
 impl View {
     pub fn reload(&mut self) {
         self.entries = None;
+        self.rows = Memo::default();
     }
 
     pub fn show(&mut self, ui: &mut Ui, s: &mut Shared) {
@@ -32,6 +34,7 @@ impl View {
         if let Some(rx) = &self.loading {
             if let Ok(e) = rx.try_recv() {
                 self.entries = Some(e);
+                self.rows = Memo::default();
                 self.loading = None;
             }
         } else if self.entries.is_none() {
@@ -44,29 +47,37 @@ impl View {
             self.loading = Some(rx);
         }
         let ready = self.entries.is_some();
-        let all = self.entries.clone().unwrap_or_default();
-        let mut rows: Vec<&Entry> = all.iter().filter(|e| s.matches(&[&e.name, &e.publisher, &e.command])).collect();
-        rows.sort_by(|a, b| {
-            let o = match self.table.sort {
-                1 => by_name(&a.publisher, &b.publisher),
-                2 => b.enabled.cmp(&a.enabled),
-                3 => a.source.cmp(b.source),
-                4 => by_name(&a.command, &b.command),
-                _ => Ordering::Equal,
-            }.then_with(|| by_name(&a.name, &b.name));
-            if self.table.desc { o.reverse() } else { o }
+        let all = self.entries.as_deref().unwrap_or_default();
+        let indices = self.rows.get((s.search.clone(), self.table.sort, self.table.desc), || {
+            let mut rows: Vec<usize> = (0..all.len()).filter(|&i| {
+                let e = &all[i];
+                s.search.trim().is_empty() || s.matches(&[&e.name, &e.publisher, &e.command])
+            }).collect();
+            rows.sort_by(|&i, &j| {
+                let (a, b) = (&all[i], &all[j]);
+                let o = match self.table.sort {
+                    1 => by_name(&a.publisher, &b.publisher),
+                    2 => b.enabled.cmp(&a.enabled),
+                    3 => a.source.cmp(b.source),
+                    4 => by_name(&a.command, &b.command),
+                    _ => Ordering::Equal,
+                }.then_with(|| by_name(&a.name, &b.name));
+                if self.table.desc { o.reverse() } else { o }
+            });
+            rows
         });
-        let selected = self.selected.as_ref().and_then(|k| rows.iter().position(|r| id(r) == *k));
+        let at = |i: usize| &all[indices[i]];
+        let selected = self.selected.as_ref().and_then(|k| indices.iter().position(|&i| id(&all[i]) == *k));
         let mut switch: Option<Entry> = None;
         toolbar(ui, &p, "Startup apps", |ui| {
-            let on = selected.is_some_and(|i| rows[i].enabled);
+            let on = selected.is_some_and(|i| at(i).enabled);
             let (g, t) = if on { (glyph::PAUSE, "Disable") } else { (glyph::PLAY, "Enable") };
             if tool(ui, &p, g, t, selected.is_some()).clicked() {
-                switch = selected.map(|i| rows[i].clone());
+                switch = selected.map(|i| at(i).clone());
             }
         });
-        let out = self.table.show(ui, &p, rows.len(), |_| String::new(), |_| true, selected, |row| {
-            let e = rows[row.index];
+        let out = self.table.show(ui, &p, indices.len(), |_| String::new(), |_| true, selected, |row| {
+            let e = at(row.index);
             for (c, r) in row.cells() {
                 match c {
                     0 => {
@@ -83,21 +94,21 @@ impl View {
                 }
             }
         });
-        if rows.is_empty() {
+        if indices.is_empty() {
             empty(ui, &p, s, if ready { "Nothing starts with Windows" } else { "Looking for startup apps…" });
         }
         if let Some((i, _)) = out.clicked.or(out.secondary) {
-            self.selected = Some(id(rows[i]));
+            self.selected = Some(id(at(i)));
         }
-        if let Some(i) = navigate(ui, rows.len(), selected, |_| true) {
-            self.selected = Some(id(rows[i]));
+        if let Some(i) = navigate(ui, indices.len(), selected, |_| true) {
+            self.selected = Some(id(at(i)));
             self.table.reveal(i);
         }
         out.response.context_menu(|ui| {
-            let Some(e) = self.selected.as_ref().and_then(|k| rows.iter().find(|r| id(r) == *k)) else { return ui.close() };
+            let Some(e) = self.selected.as_ref().and_then(|k| indices.iter().map(|&i| &all[i]).find(|r| id(r) == *k)) else { return ui.close() };
             ui.set_min_width(180.0);
             if ui.button(if e.enabled { "Disable" } else { "Enable" }).clicked() {
-                switch = Some((*e).clone());
+                switch = Some(e.clone());
             }
             ui.separator();
             let has = e.path.contains(":\\");
@@ -117,6 +128,7 @@ impl View {
             let r = startup::set_enabled(&e, !e.enabled);
             if r.is_ok() && let Some(x) = self.entries.iter_mut().flatten().find(|x| id(x) == id(&e)) {
                 x.enabled = !e.enabled;
+                self.rows = Memo::default();
             }
             s.report(r);
         }

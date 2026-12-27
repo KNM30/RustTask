@@ -40,6 +40,8 @@ pub struct GpuSampler {
     pub gpus: Vec<Gpu>,
     buf: Vec<u64>,
     names: Names,
+    procs: HashMap<u32, ProcGpu>,
+    engines: HashMap<(u64, u32), (String, f64)>,
 }
 
 /// Instance names already taken apart. They repeat in every sample.
@@ -109,13 +111,15 @@ impl GpuSampler {
             gpus: adapters(),
             buf: vec![],
             names: Names::default(),
+            procs: HashMap::new(),
+            engines: HashMap::new(),
         }
     }
 
-    pub fn sample(&mut self) -> HashMap<u32, ProcGpu> {
-        let mut procs: HashMap<u32, ProcGpu> = HashMap::new();
-        // (adapter, engine) → (type, load of all processes)
-        let mut engines: HashMap<(u64, u32), (String, f64)> = HashMap::new();
+    pub fn sample(&mut self, display: bool, details: bool) -> &HashMap<u32, ProcGpu> {
+        let (procs, engines) = (&mut self.procs, &mut self.engines);
+        procs.clear();
+        engines.clear();
         let (buf, names, gpus) = (&mut self.buf, &mut self.names, &self.gpus);
         let mut live = 0;
         self.engine.read(buf, |name, v| {
@@ -123,7 +127,7 @@ impl GpuSampler {
             let i = names.get(name);
             let e = engines.entry((i.luid, i.engine)).or_insert_with(|| (friendly(&i.kind), 0.0));
             e.1 += v;
-            if v > 0.05 {
+            if display && v > 0.05 {
                 let p = procs.entry(i.pid).or_default();
                 if v as f32 > p.load {
                     p.load = (v as f32).min(100.0);
@@ -132,10 +136,12 @@ impl GpuSampler {
                 }
             }
         });
-        self.process_memory.read(buf, |name, v| {
-            live += 1;
-            procs.entry(names.get(name).pid).or_default().memory += v as u64;
-        });
+        if display {
+            self.process_memory.read(buf, |name, v| {
+                live += 1;
+                procs.entry(names.get(name).pid).or_default().memory += v as u64;
+            });
+        }
         let mut memory = |c: &Counter| {
             let mut m: HashMap<u64, f64> = HashMap::new();
             c.read(buf, |n, v| *m.entry(names.get(n).luid).or_default() += v);
@@ -160,7 +166,7 @@ impl GpuSampler {
             }
             g.dedicated.push(dedicated.get(&g.luid).copied().unwrap_or(0.0) as f32);
             g.shared.push(shared.get(&g.luid).copied().unwrap_or(0.0) as f32);
-            g.temperature = temperature(g.luid);
+            if details { g.temperature = temperature(g.luid); }
         }
         procs
     }

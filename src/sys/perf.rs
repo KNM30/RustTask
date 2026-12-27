@@ -156,10 +156,23 @@ pub struct PerfSampler {
     pub perf: Perf,
     c: Counters,
     cores: Vec<[i64; 3]>,
+    disk_buf: Vec<u64>,
+    disk_values: HashMap<u32, [f64; 3]>,
     disk_facts: HashMap<u32, DiskFacts>,
     ticks: u64,
     /// Seconds since all adapters were listed.
     listed: f64,
+}
+
+// PDH names physical disks as "0 C: D:" and also reports a nonnumeric total.
+fn disk_index(name: &[u16]) -> Option<u32> {
+    let digits = name.split(|&c| c == 32).next()?;
+    if digits.is_empty() { return None; }
+    digits.iter().try_fold(0u32, |n, &c| {
+        let d = c.checked_sub(48)?;
+        if d > 9 { return None; }
+        n.checked_mul(10)?.checked_add(d as u32)
+    })
 }
 
 impl PerfSampler {
@@ -181,6 +194,8 @@ impl PerfSampler {
                 write: disk("Disk Write Bytes/sec"),
             },
             cores: vec![],
+            disk_buf: vec![],
+            disk_values: HashMap::new(),
             disk_facts: HashMap::new(),
             ticks: 0,
             listed: f64::MAX,
@@ -207,19 +222,20 @@ impl PerfSampler {
             count: u32,
         }
         let cpu = &mut self.perf.cpu;
-        let mut raw = vec![Core::default(); 256];
+        let mut raw = [Core::default(); 256];
         let mut len = 0u32;
         let st = unsafe { NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS(8), raw.as_mut_ptr() as _, (raw.len() * size_of::<Core>()) as u32, &mut len) };
         if st.is_ok() {
-            raw.truncate(len as usize / size_of::<Core>());
+            let raw = &raw[..len as usize / size_of::<Core>()];
             // "kernel" includes idle time
-            let now: Vec<[i64; 3]> = raw.iter().map(|c| [c.idle, c.kernel, c.user]).collect();
-            if self.cores.len() == now.len() {
+            let now = raw.iter().map(|c| [c.idle, c.kernel, c.user]);
+            if self.cores.len() == raw.len() {
                 cpu.cores.resize_with(now.len(), Default::default);
                 cpu.core_kernel.resize_with(now.len(), Default::default);
                 let mut sum = [0i64; 3];
-                for (i, (a, b)) in self.cores.iter().zip(&now).enumerate() {
+                for (i, (a, b)) in self.cores.iter_mut().zip(now).enumerate() {
                     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                    *a = b;
                     let (busy, kernel) = load(d);
                     cpu.cores[i].push(busy);
                     cpu.core_kernel[i].push(kernel);
@@ -228,8 +244,10 @@ impl PerfSampler {
                 let (busy, kernel) = load(sum);
                 cpu.total.push(busy);
                 cpu.kernel.push(kernel);
+            } else {
+                self.cores.clear();
+                self.cores.extend(now);
             }
-            self.cores = now;
         }
         cpu.mhz = self.c.speed.value().unwrap_or(100.0) / 100.0 * cpu.facts.base_mhz as f64;
         cpu.uptime = unsafe { GetTickCount64() } / 1000;
@@ -257,13 +275,19 @@ impl PerfSampler {
     }
 
     fn disks(&mut self) {
-        let (response, read, write): (HashMap<_, _>, HashMap<_, _>, HashMap<_, _>) =
-            (self.c.response.each().into_iter().collect(), self.c.read.each().into_iter().collect(), self.c.write.each().into_iter().collect());
+        let values = &mut self.disk_values;
+        values.clear();
+        for (column, counter) in [self.c.response, self.c.read, self.c.write].iter().enumerate() {
+            counter.read(&mut self.disk_buf, |name, value| {
+                if let Some(index) = disk_index(name) {
+                    values.entry(index).or_default()[column] = value;
+                }
+            });
+        }
         let mut seen = vec![];
-        for (inst, idle) in self.c.idle.each() {
-            // "0 C: D:"
-            let (n, letters) = inst.split_once(' ').unwrap_or((&inst, ""));
-            let Ok(index) = n.parse::<u32>() else { continue };
+        self.c.idle.read(&mut self.disk_buf, |name, idle| {
+            let Some(index) = disk_index(name) else { return };
+            let letters = name.splitn(2, |&c| c == 32).nth(1).unwrap_or_default();
             seen.push(index);
             let disks = &mut self.perf.disks;
             let i = disks.iter().position(|d| d.index == index).unwrap_or_else(|| {
@@ -271,14 +295,14 @@ impl PerfSampler {
                 disks.len() - 1
             });
             let d = &mut disks[i];
-            d.letters = letters.into();
+            d.letters = String::from_utf16_lossy(letters);
             d.facts = self.disk_facts.entry(index).or_insert_with(|| disk_facts(index)).clone();
-            let get = |m: &HashMap<String, f64>| m.get(&inst).copied().unwrap_or(0.0);
+            let [response, read, write] = values.get(&index).copied().unwrap_or_default();
             d.active.push((100.0 - idle).clamp(0.0, 100.0) as f32);
-            d.read.push(get(&read) as f32);
-            d.write.push(get(&write) as f32);
-            d.response_ms = get(&response) * 1000.0;
-        }
+            d.read.push(read as f32);
+            d.write.push(write as f32);
+            d.response_ms = response * 1000.0;
+        });
         if !seen.is_empty() {
             self.perf.disks.retain(|d| seen.contains(&d.index));
             self.disk_facts.retain(|i, _| seen.contains(i));
@@ -531,6 +555,14 @@ fn addresses() -> HashMap<u64, (String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_disk_numbers() {
+        let parse = |name: &str| disk_index(&name.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(parse("12 C: D:"), Some(12));
+        assert_eq!(parse("0"), Some(0));
+        for name in ["_Total", "", "1a", "99999999999"] { assert_eq!(parse(name), None); }
+    }
 
     #[test]
     fn history_keeps_one_minute() {

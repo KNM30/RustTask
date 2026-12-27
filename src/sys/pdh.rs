@@ -46,6 +46,7 @@ impl Counter {
     }
 
     /// Every instance of a `(*)` counter.
+    #[cfg(test)]
     pub fn each(&self) -> Vec<(String, f64)> {
         let mut out = vec![];
         self.read(&mut vec![], |name, v| out.push((String::from_utf16_lossy(name), v)));

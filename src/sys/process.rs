@@ -33,6 +33,7 @@ pub struct Window {
 pub struct ProcInfo {
     pub path: String,
     pub description: String,
+    pub usage_key: String,
     pub company: String,
     pub user: String,
     pub command: String,
@@ -58,6 +59,7 @@ pub struct Proc {
     /// Kernel + user time, 100 ns units.
     pub cpu_time: u64,
     pub io_bytes: u64,
+    pub delta: (u64, u64),
     pub cpu: f32,
     pub io_rate: f64,
     pub net_rate: Option<f64>,
@@ -153,12 +155,19 @@ pub struct Processes {
     files: HashMap<String, (String, String)>,
     users: HashMap<Vec<u8>, String>,
     drives: Vec<(String, String)>,
+    drives_at: Option<std::time::Instant>,
+    scratch: HashMap<ProcKey, (u64, u64)>,
     last: HashMap<ProcKey, (u64, u64)>,
 }
 
 impl Processes {
-    /// `seconds` is the time since the previous call, `cpus` the number of logical processors.
+    #[cfg(test)]
     pub fn sample(&mut self, seconds: f64, cpus: usize) -> Vec<Proc> {
+        self.collect(seconds, cpus, true)
+    }
+
+    /// `seconds` is the time since the previous call, `cpus` the number of logical processors.
+    pub fn collect(&mut self, seconds: f64, cpus: usize, display: bool) -> Vec<Proc> {
         let mut need = 0u32;
         if self.buf.is_empty() {
             self.buf = vec![0; 128 * 1024];
@@ -174,12 +183,13 @@ impl Processes {
                 return vec![];
             }
         }
-        self.drives = drive_map();
-        let windows = app_windows();
+        let mut windows = if display { app_windows() } else { HashMap::new() };
         let base = self.buf.as_ptr() as *const u8;
         let mut offset = 0usize;
         let mut out = Vec::with_capacity(400);
-        let mut last = HashMap::with_capacity(self.last.len() + 16);
+        let mut last = std::mem::take(&mut self.scratch);
+        last.clear();
+        last.reserve(self.last.len() + 16);
         loop {
             // The kernel filled the buffer with a chain of these, each followed by its threads.
             let (p, image, suspended) = unsafe {
@@ -208,7 +218,8 @@ impl Processes {
                     i
                 }
             };
-            let efficiency = info.handle.as_ref().is_some_and(|h| efficiency_mode(h.0));
+            let delta = (cpu_time.saturating_sub(c0), io_bytes.saturating_sub(i0));
+            let efficiency = display && info.handle.as_ref().is_some_and(|h| efficiency_mode(h.0));
             out.push(Proc {
                 key,
                 parent: p.parent as u32,
@@ -223,15 +234,16 @@ impl Processes {
                 commit: p.pagefile as u64,
                 cpu_time,
                 io_bytes,
-                cpu: (cpu_time.saturating_sub(c0) as f64 / 1e7 / secs / cpus.max(1) as f64 * 100.0).min(100.0) as f32,
-                io_rate: io_bytes.saturating_sub(i0) as f64 / secs,
+                delta,
+                cpu: (delta.0 as f64 / 1e7 / secs / cpus.max(1) as f64 * 100.0).min(100.0) as f32,
+                io_rate: delta.1 as f64 / secs,
                 net_rate: None,
                 gpu: 0.0,
                 gpu_engine: String::new(),
                 gpu_memory: 0,
                 suspended,
                 efficiency,
-                window: windows.get(&pid).cloned(),
+                window: windows.remove(&pid),
                 info,
             });
             if p.next == 0 {
@@ -240,7 +252,7 @@ impl Processes {
             offset += p.next as usize;
         }
         self.info.retain(|k, _| last.contains_key(k));
-        self.last = last;
+        self.scratch = std::mem::replace(&mut self.last, last);
         out
     }
 
@@ -252,13 +264,24 @@ impl Processes {
                 ..Default::default()
             };
         }
+        // Only new processes need a DOS path. Periodically rediscover mounted drives.
+        if self.drives_at.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.drives = drive_map();
+            self.drives_at = Some(std::time::Instant::now());
+        }
         let path = self.image_path(pid);
         let (description, company) = if path.is_empty() { Default::default() } else {
+            if self.files.len() >= 2048 && !self.files.contains_key(&path) {
+                let live: std::collections::HashSet<_> = self.info.values().map(|p| p.path.as_str()).collect();
+                self.files.retain(|file, _| live.contains(file.as_str()));
+                if self.files.len() >= 2048 { self.files.clear(); }
+            }
             self.files.entry(path.clone()).or_insert_with(|| file_strings(&path)).clone()
         };
         let handle = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok();
         let h = handle.as_ref().map(|h| h.0);
         ProcInfo {
+            usage_key: path.to_lowercase(),
             description: if description.trim().is_empty() { image.trim_end_matches(".exe").into() } else { description.trim().into() },
             company,
             user: h.and_then(|h| self.user(h)).unwrap_or_default(),
@@ -479,7 +502,7 @@ pub mod tests {
     pub fn fake(pid: u32, parent: u32, start: i64, image: &str) -> Proc {
         Proc {
             key: ProcKey { pid, start }, parent, image: image.into(), name: image.into(), threads: 1, handles: 1, session: 1,
-            base_priority: 8, memory: 10, working_set: 10, commit: 10, cpu_time: 0, io_bytes: 0, cpu: 1.0, io_rate: 0.0,
+            base_priority: 8, memory: 10, working_set: 10, commit: 10, cpu_time: 0, io_bytes: 0, delta: (0, 0), cpu: 1.0, io_rate: 0.0,
             net_rate: None, gpu: 0.0, gpu_engine: String::new(), gpu_memory: 0, suspended: false, efficiency: false, window: None,
             info: Arc::new(ProcInfo { path: format!(r"C:\Apps\{image}"), ..Default::default() }),
         }
@@ -519,6 +542,22 @@ pub mod tests {
         drop(finish);
         owner.join().unwrap();
         assert_eq!(map.expect("waited on the busy window")[&std::process::id()].title, "RustTask busy test");
+    }
+
+    #[test]
+    fn accounting_continues_when_display_details_are_skipped() {
+        let mut ps = Processes::default();
+        let mut previous = (0, 0);
+        for (i, display) in [true, false, false, true].into_iter().enumerate() {
+            let list = ps.collect(1.0, 1, display);
+            let me = list.iter().find(|p| p.pid() == std::process::id()).unwrap();
+            let now = (me.cpu_time, me.io_bytes);
+            let expected = if i == 0 { (0, 0) } else { (now.0 - previous.0, now.1 - previous.1) };
+            assert_eq!(me.delta, expected);
+            assert_eq!(me.info.usage_key, me.info.path.to_lowercase());
+            if !display { assert!(list.iter().all(|p| p.window.is_none() && !p.efficiency)); }
+            previous = now;
+        }
     }
 
     #[test]

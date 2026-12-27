@@ -8,6 +8,7 @@ const COLS: &[Col] = &[col("User", 260.0), col("Status", 140.0), num("CPU", 90.0
 
 pub struct View {
     table: Table,
+    rows: Memo<(TableKey, HashSet<u32>), Vec<RowData>>,
     open: HashSet<u32>,
     selected: Option<Id_>,
 }
@@ -20,12 +21,36 @@ enum Id_ {
 
 impl Default for View {
     fn default() -> Self {
-        View { table: Table::new("users", COLS, 3, true), open: HashSet::new(), selected: None }
+        View { rows: Memo::default(), table: Table::new("users", COLS, 3, true), open: HashSet::new(), selected: None }
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct Totals {
+    count: usize,
+    cpu: f32,
+    memory: u64,
+    io: f64,
+    gpu: f32,
+}
+
+impl Totals {
+    fn add(&mut self, p: &Proc) {
+        self.count += 1;
+        self.cpu += p.cpu;
+        self.memory += p.memory;
+        self.io += p.io_rate;
+        self.gpu += p.gpu;
+    }
+}
+
+enum RowData {
+    Session(usize, Totals),
+    Proc(usize),
+}
+
 enum Line<'a> {
-    Session(&'a crate::sys::users::Session, Vec<&'a Proc>),
+    Session(&'a crate::sys::users::Session, Totals),
     Proc(&'a Proc),
 }
 
@@ -33,32 +58,42 @@ impl View {
     pub fn show(&mut self, ui: &mut Ui, s: &mut Shared) {
         let p = s.p;
         let snap = s.snap.clone();
-        let mut lines = vec![];
-        for u in &snap.sessions {
-            let mut own: Vec<&Proc> = snap.procs.iter().filter(|x| x.session == u.id && x.pid() != 0).collect();
-            let hit = s.matches(&[&u.user]);
-            let searching = !s.search.trim().is_empty();
-            let mut list: Vec<&Proc> = own.iter().copied().filter(|x| hit || s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company])).collect();
-            if !hit && list.is_empty() {
-                continue;
+        let key = (SnapId::of(&snap), s.search.clone(), self.table.sort, self.table.desc);
+        let rows = self.rows.get((key, self.open.clone()), || {
+            let mut lines = vec![];
+            for (j, u) in snap.sessions.iter().enumerate() {
+                let hit = s.matches(&[&u.user]);
+                let expanded = self.open.contains(&u.id) || !hit;
+                let mut totals = Totals::default();
+                let mut list = vec![];
+                for (i, x) in snap.procs.iter().enumerate().filter(|(_, x)| x.session == u.id && x.pid() != 0) {
+                    totals.add(x);
+                    if expanded && (hit || s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company])) {
+                        list.push(i);
+                    }
+                }
+                if !hit && list.is_empty() { continue; }
+                list.sort_by(|&i, &j| {
+                    let (a, b) = (&snap.procs[i], &snap.procs[j]);
+                    let o = match self.table.sort {
+                        1 => b.status().cmp(a.status()),
+                        2 => a.cpu.total_cmp(&b.cpu),
+                        3 => a.memory.cmp(&b.memory),
+                        4 => a.io_rate.total_cmp(&b.io_rate),
+                        5 => a.gpu.total_cmp(&b.gpu),
+                        _ => by_name(&a.name, &b.name),
+                    }.then(a.pid().cmp(&b.pid()));
+                    if self.table.desc { o.reverse() } else { o }
+                });
+                lines.push(RowData::Session(j, totals));
+                lines.extend(list.into_iter().map(RowData::Proc));
             }
-            list.sort_by(|a, b| {
-                let o = match self.table.sort {
-                    1 => b.status().cmp(a.status()),
-                    2 => a.cpu.total_cmp(&b.cpu),
-                    3 => a.memory.cmp(&b.memory),
-                    4 => a.io_rate.total_cmp(&b.io_rate),
-                    5 => a.gpu.total_cmp(&b.gpu),
-                    _ => by_name(&a.name, &b.name),
-                }.then(a.pid().cmp(&b.pid()));
-                if self.table.desc { o.reverse() } else { o }
-            });
-            own.shrink_to_fit();
-            lines.push(Line::Session(u, own));
-            if self.open.contains(&u.id) || (searching && !hit) {
-                lines.extend(list.into_iter().map(Line::Proc));
-            }
-        }
+            lines
+        });
+        let lines: Vec<_> = rows.iter().map(|row| match *row {
+            RowData::Session(i, totals) => Line::Session(&snap.sessions[i], totals),
+            RowData::Proc(i) => Line::Proc(&snap.procs[i]),
+        }).collect();
         let id = |l: &Line| match l {
             Line::Session(u, _) => Id_::Session(u.id),
             Line::Proc(x) => Id_::Proc(x.key),
@@ -82,9 +117,9 @@ impl View {
         });
         let open = &self.open;
         let out = self.table.show(ui, &p, lines.len(), |_| String::new(), |_| true, selected, |row| {
-            let (own, one): (&[&Proc], _) = match &lines[row.index] {
-                Line::Session(_, v) => (v, None),
-                Line::Proc(x) => (std::slice::from_ref(x), Some(*x)),
+            let (own, one) = match &lines[row.index] {
+                Line::Session(_, v) => (*v, None),
+                Line::Proc(x) => { let mut t = Totals::default(); t.add(x); (t, Some(*x)) },
             };
             for (c, r) in row.cells() {
                 match (c, &lines[row.index]) {
@@ -93,7 +128,7 @@ impl View {
                         row.painter.text(pos2(r.left() + 36.0, r.center().y), Align2::CENTER_CENTER, "\u{E77B}", icon(15.0), p.accent);
                         let q = r.with_min_x(r.left() + 52.0);
                         let w = text_at(row.painter, q, Align::Min, &u.user, strong(13.0), p.text);
-                        text_at(row.painter, q.with_min_x(q.left() + w + 7.0), Align::Min, &v.len().to_string(), small(), p.text3);
+                        text_at(row.painter, q.with_min_x(q.left() + w + 7.0), Align::Min, &v.count.to_string(), small(), p.text3);
                     }
                     (0, Line::Proc(x)) => {
                         proc_icon(row, &p, r.left() + 50.0, s.icons.get(&x.info.path));
@@ -101,10 +136,10 @@ impl View {
                     }
                     (1, Line::Session(u, _)) => row.text(r, false, u.state, p.text2),
                     (1, _) => super::processes::status(row, r, &p, one.unwrap()),
-                    (2, _) => { let v: f32 = own.iter().map(|x| x.cpu).sum(); row.heat(r, &p, v / 100.0); row.text(r, true, &percent(v), p.text) }
-                    (3, _) => { let v: u64 = own.iter().map(|x| x.memory).sum(); row.heat(r, &p, snap.memory_share(v)); row.text(r, true, &bytes(v), p.text) }
-                    (4, _) => { let v: f64 = own.iter().map(|x| x.io_rate).sum(); row.heat(r, &p, (v / 200e6) as f32); row.text(r, true, &byte_rate(v), p.text) }
-                    _ => { let v = own.iter().map(|x| x.gpu).sum::<f32>().min(100.0); row.heat(r, &p, v / 100.0); row.text(r, true, &percent(v), p.text) }
+                    (2, _) => { let v: f32 = own.cpu; row.heat(r, &p, v / 100.0); row.text(r, true, &percent(v), p.text) }
+                    (3, _) => { let v: u64 = own.memory; row.heat(r, &p, snap.memory_share(v)); row.text(r, true, &bytes(v), p.text) }
+                    (4, _) => { let v: f64 = own.io; row.heat(r, &p, (v / 200e6) as f32); row.text(r, true, &byte_rate(v), p.text) }
+                    _ => { let v = own.gpu.min(100.0); row.heat(r, &p, v / 100.0); row.text(r, true, &percent(v), p.text) }
                 }
             }
         });

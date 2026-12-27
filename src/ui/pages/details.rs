@@ -71,10 +71,10 @@ impl View {
         let snap = s.snap.clone();
         let p = s.p;
         let (sort, desc) = (self.table.sort, self.table.desc);
-        let rows = self.rows.get((SnapId::of(&snap), s.search.clone(), sort, desc), || {
+        let indices = self.rows.get((SnapId::of(&snap), s.search.clone(), sort, desc), || {
             let mut rows: Vec<usize> = (0..snap.procs.len()).filter(|&i| {
                 let x = &snap.procs[i];
-                s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, &x.info.user])
+                s.search.trim().is_empty() || s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, &x.info.user])
             }).collect();
             rows.sort_by(|&a, &b| {
                 let (a, b) = (&snap.procs[a], &snap.procs[b]);
@@ -82,10 +82,10 @@ impl View {
             });
             rows
         });
-        let rows: Vec<&Proc> = rows.iter().map(|&i| &snap.procs[i]).collect();
-        let find = |k: Option<ProcKey>| k.and_then(|k| rows.iter().position(|r| r.key == k));
+        let at = |i: usize| &snap.procs[indices[i]];
+        let find = |k: Option<ProcKey>| k.and_then(|k| indices.iter().position(|&i| snap.procs[i].key == k));
         let selected = find(self.selected);
-        if self.reveal && !rows.is_empty() {
+        if self.reveal && !indices.is_empty() {
             self.reveal = false;
             selected.into_iter().for_each(|i| self.table.reveal(i));
         }
@@ -95,10 +95,10 @@ impl View {
                 ui.set_min_width(180.0);
                 ScrollArea::vertical().max_height(420.0).show(ui, |ui| self.table.column_menu(ui));
             });
-            process_tools(ui, s, selected.map(|i| (vec![rows[i].key], rows[i].image.clone(), rows[i].efficiency)), "End task");
+            process_tools(ui, s, selected.map(|i| (vec![at(i).key], at(i).image.clone(), at(i).efficiency)), "End task");
         });
-        let out = self.table.show(ui, &p, rows.len(), |_| String::new(), |_| true, selected, |row| {
-            let x = rows[row.index];
+        let out = self.table.show(ui, &p, indices.len(), |_| String::new(), |_| true, selected, |row| {
+            let x = at(row.index);
             for (c, r) in row.cells() {
                 let n = |t: String| row.text(r, true, &t, p.text);
                 let t = |t: &str| row.text(r, false, t, p.text2);
@@ -139,27 +139,27 @@ impl View {
                 }
             }
         });
-        if rows.is_empty() {
+        if indices.is_empty() {
             empty(ui, &p, s, "Reading processes…");
         }
         if let Some((i, _)) = out.clicked.or(out.secondary) {
-            self.selected = Some(rows[i].key);
+            self.selected = Some(at(i).key);
         } else if out.response.clicked() {
             self.selected = None;
         }
-        if let Some(i) = navigate(ui, rows.len(), selected, |_| true) {
-            self.selected = Some(rows[i].key);
+        if let Some(i) = navigate(ui, indices.len(), selected, |_| true) {
+            self.selected = Some(at(i).key);
             self.table.reveal(i);
         }
         if delete_pressed(ui, s) && let Some(i) = selected {
-            crate::ui::dialogs::end(s, vec![rows[i].key], rows[i].image.clone());
+            crate::ui::dialogs::end(s, vec![at(i).key], at(i).image.clone());
         }
         out.response.context_menu(|ui| {
             let Some(i) = find(self.selected) else { return ui.close() };
             if ui.button("End task").clicked() {
-                crate::ui::dialogs::end(s, vec![rows[i].key], rows[i].image.clone());
+                crate::ui::dialogs::end(s, vec![at(i).key], at(i).image.clone());
             }
-            process_menu(ui, s, rows[i], None, Some(services));
+            process_menu(ui, s, at(i), None, Some(services));
         });
     }
 }

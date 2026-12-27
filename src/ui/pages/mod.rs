@@ -47,16 +47,18 @@ impl<K: PartialEq, T> Memo<K, T> {
     }
 }
 
-/// Names a snapshot without keeping its processes and their handles alive.
-pub struct SnapId(Weak<Snapshot>);
+type TableKey<T = Snapshot> = (SnapId<T>, String, usize, bool);
 
-impl SnapId {
-    pub fn of(s: &Arc<Snapshot>) -> Self {
+/// Names a snapshot without keeping its processes and their handles alive.
+pub struct SnapId<T = Snapshot>(Weak<T>);
+
+impl<T> SnapId<T> {
+    pub fn of(s: &Arc<T>) -> Self {
         SnapId(Arc::downgrade(s))
     }
 }
 
-impl PartialEq for SnapId {
+impl<T> PartialEq for SnapId<T> {
     fn eq(&self, o: &Self) -> bool {
         self.0.ptr_eq(&o.0)
     }
@@ -80,7 +82,11 @@ pub fn empty(ui: &Ui, p: &Palette, s: &Shared, nothing: &str) {
 }
 
 pub fn by_name(a: &str, b: &str) -> Ordering {
-    a.to_lowercase().cmp(&b.to_lowercase())
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
 }
 
 /// Delete pressed while no text field has the focus.
@@ -191,6 +197,16 @@ pub fn process_tools(ui: &mut Ui, s: &mut Shared, selected: Option<(Vec<ProcKey>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_and_unicode_order_like_lowercase_sort_keys() {
+        let names = ["Host", "HOST", "host2", "1", "[x]", "\u{c9}diteur", "\u{130}", "\u{3a3}", "\u{39f}\u{3a3}"];
+        for a in names {
+            for b in names {
+                assert_eq!(by_name(a, b), a.to_lowercase().cmp(&b.to_lowercase()));
+            }
+        }
+    }
 
     #[test]
     fn a_memo_is_made_again_only_for_a_new_key() {

@@ -36,16 +36,22 @@ fn state(s: SERVICE_STATUS_CURRENT_STATE) -> &'static str {
     }
 }
 
-pub fn list(groups: &mut std::collections::HashMap<String, String>) -> Vec<Service> {
+#[derive(Default)]
+pub struct Cache {
+    groups: std::collections::HashMap<String, String>,
+    buf: Vec<u64>,
+}
+
+pub fn list(Cache { groups, buf }: &mut Cache) -> Vec<Service> {
     let Ok(scm) = manager(SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_CONNECT) else { return vec![] };
-    let mut buf = vec![0u64; 32 * 1024];
+    if buf.is_empty() { buf.resize(32 * 1024, 0); }
     let (mut need, mut count) = (0, 0);
     loop {
         let bytes = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 8) };
         let r = unsafe { EnumServicesStatusExW(scm.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL, Some(bytes), &mut need, &mut count, None, PCWSTR::null()) };
         match r {
             Ok(()) => break,
-            Err(e) if e.code() == windows::Win32::Foundation::ERROR_MORE_DATA.to_hresult() => buf = vec![0; buf.len() + need as usize / 8 + 1024],
+            Err(e) if e.code() == windows::Win32::Foundation::ERROR_MORE_DATA.to_hresult() => buf.resize(buf.len() + need as usize / 8 + 1024, 0),
             Err(_) => return vec![],
         }
     }
