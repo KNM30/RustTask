@@ -326,12 +326,13 @@ impl App {
     fn footer(&self, ui: &Ui, r: Rect) {
         let p = &self.s.p;
         ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
-        let c = &self.s.snap.perf.cpu;
-        let m = &self.s.snap.perf.memory;
+        let snap = &self.s.snap;
         let inner = r.shrink2(vec2(16.0, 0.0));
-        text_at(ui.painter(), inner, Align::Min, &format!("{} processes", c.processes), small(), p.text2);
+        text_at(ui.painter(), inner, Align::Min, &format!("{} processes", snap.procs.len()), small(), p.text2);
         let speed = if self.s.settings.interval == 0 { "Updates paused   ·   " } else { "" };
-        text_at(ui.painter(), inner, Align::Max, &format!("{speed}CPU {:.0}%   ·   Memory {:.0}%", c.total.last(), m.used.last()), small(), p.text2);
+        if snap.measured() {
+            text_at(ui.painter(), inner, Align::Max, &format!("{speed}CPU {:.0}%   ·   Memory {:.0}%", snap.perf.cpu.total.last(), snap.perf.memory.used.last()), small(), p.text2);
+        }
     }
 
     fn toast(&mut self, ctx: &Context) {
@@ -499,6 +500,23 @@ mod tests {
                 r.step(vec![Event::PointerMoved(pos2(size.x * 0.6, size.y * 0.5))]);
                 r.step(vec![]);
             }
+        }
+    }
+
+    #[test]
+    fn processes_show_before_anything_is_measured() {
+        let mut r = Rig::new(Page::Processes, vec2(1080.0, 700.0));
+        let procs = r.app.s.snap.procs.clone();
+        let bare = Arc::new(Snapshot { procs, ..Default::default() });
+        assert!(!bare.measured() && bare.memory_share(1 << 30) == 0.0);
+        let ctrl = Modifiers::CTRL;
+        for p in Page::ALL {
+            r.app.page = p;
+            r.app.s.snap = bare.clone();
+            // Ctrl keeps the sampler from replacing it
+            r.step(vec![Event::ModifiersChanged(ctrl)]);
+            r.step(vec![]);
+            assert!(Arc::ptr_eq(&r.app.s.snap, &bare), "{p:?}");
         }
     }
 

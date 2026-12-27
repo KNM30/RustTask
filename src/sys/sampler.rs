@@ -36,6 +36,18 @@ pub struct Snapshot {
     pub net_known: bool,
 }
 
+impl Snapshot {
+    /// False for the very first snapshot, which has processes but no totals yet.
+    pub fn measured(&self) -> bool {
+        self.perf.memory.total > 0
+    }
+
+    /// Part of the PC's memory, 0 to 1; 0 while the total is unknown.
+    pub fn memory_share(&self, bytes: u64) -> f32 {
+        if self.measured() { bytes as f32 / self.perf.memory.total as f32 } else { 0.0 }
+    }
+}
+
 pub struct Sampler {
     latest: Arc<Mutex<Arc<Snapshot>>>,
     /// Milliseconds between samples; 0 = paused.
@@ -77,16 +89,22 @@ impl Sampler {
         let (wake, inbox) = channel();
         let (l, i, m) = (latest.clone(), interval.clone(), minimized.clone());
         std::thread::spawn(move || {
+            // Loading the performance counters is the slowest step of the start and up to Windows,
+            // so the processes are shown first.
+            let mut last = Instant::now();
+            let mut procs = Processes::default();
+            let list = procs.sample(0.0, 1);
+            let mut usage = parse_usage(&std::fs::read_to_string(usage_file()).unwrap_or_default());
+            *l.lock().unwrap() = Arc::new(Snapshot { procs: list, usage: usage.values().cloned().collect(), ..Default::default() });
+            ctx.request_repaint();
             let pdh = Pdh::new();
             let mut perf = PerfSampler::new(&pdh);
             let mut gpu = GpuSampler::new(&pdh);
-            let mut procs = Processes::default();
-            let mut usage = parse_usage(&std::fs::read_to_string(usage_file()).unwrap_or_default());
             let mut groups = HashMap::new();
             let (mut services, mut sessions) = (vec![], vec![]);
             let tracing = win::is_elevated() && netmon::start();
             let mut previous: HashMap<_, (u64, u64)> = HashMap::new();
-            let (mut last, mut saved, mut slow) = (Instant::now(), Instant::now(), None::<Instant>);
+            let (mut saved, mut slow) = (Instant::now(), None::<Instant>);
             let mut first = true;
             loop {
                 let secs = last.elapsed().as_secs_f64();

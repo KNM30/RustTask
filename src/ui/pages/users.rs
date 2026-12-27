@@ -81,7 +81,6 @@ impl View {
             }
         });
         let tex: Vec<_> = lines.iter().map(|l| match l { Line::Proc(x) => s.icons.get(&x.info.path), _ => None }).collect();
-        let mem = snap.perf.memory.total.max(1) as f32;
         let open = &self.open;
         let out = self.table.show(ui, &p, lines.len(), |_| String::new(), |_| true, selected, |row| {
             let (own, one): (&[&Proc], _) = match &lines[row.index] {
@@ -104,7 +103,7 @@ impl View {
                     (1, Line::Session(u, _)) => row.text(r, false, u.state, p.text2),
                     (1, _) => super::processes::status(row, r, &p, one.unwrap()),
                     (2, _) => { let v: f32 = own.iter().map(|x| x.cpu).sum(); row.heat(r, &p, v / 100.0); row.text(r, true, &percent(v), p.text) }
-                    (3, _) => { let v: u64 = own.iter().map(|x| x.memory).sum(); row.heat(r, &p, v as f32 / mem); row.text(r, true, &bytes(v), p.text) }
+                    (3, _) => { let v: u64 = own.iter().map(|x| x.memory).sum(); row.heat(r, &p, snap.memory_share(v)); row.text(r, true, &bytes(v), p.text) }
                     (4, _) => { let v: f64 = own.iter().map(|x| x.io_rate).sum(); row.heat(r, &p, (v / 200e6) as f32); row.text(r, true, &byte_rate(v), p.text) }
                     _ => { let v = own.iter().map(|x| x.gpu).sum::<f32>().min(100.0); row.heat(r, &p, v / 100.0); row.text(r, true, &percent(v), p.text) }
                 }

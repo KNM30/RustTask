@@ -23,7 +23,7 @@ RustTask is a lightweight Windows task manager: one native exe, egui on the glow
 
 `src/sys` is the only code that talks to Windows and exposes plain Rust types. `src/ui` draws them.
 
-**Data flow.** `sys/sampler.rs` runs one background thread that measures once per interval and publishes a complete `Arc<Snapshot>` (processes, perf, services, sessions, per-app usage). `App::frame` in `ui/app.rs` takes the latest snapshot each frame; pages only read `s.snap`. Holding Ctrl freezes it, as in Task Manager. Services and sessions refresh every 3 s rather than every sample. New live data belongs in the sampler and `Snapshot`, not in drawing code.
+**Data flow.** `sys/sampler.rs` runs one background thread that measures once per interval and publishes a complete `Arc<Snapshot>` (processes, perf, services, sessions, per-app usage). `App::frame` in `ui/app.rs` takes the latest snapshot each frame; pages only read `s.snap`. Holding Ctrl freezes it, as in Task Manager. The very first snapshot holds only processes, because loading the performance counters can be slow; check `Snapshot::measured()` before showing totals. Services and sessions refresh every 3 s rather than every sample. New live data belongs in the sampler and `Snapshot`, not in drawing code.
 
 **Actions.** Pages get `&mut Shared` (palette, snapshot, search, settings, dialog, toasts). Anything slow goes through `s.work(|| ...)`, which runs it on a thread, shows its `Outcome` (`Result<String, String>`) as a toast (an empty `Ok` shows nothing) and refreshes the sampler. Use `s.report` for a result already in hand, and set `s.dialog` for confirmations and `s.go` to change page.
 

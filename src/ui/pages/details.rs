@@ -80,7 +80,6 @@ impl View {
             process_tools(ui, s, selected.map(|i| (vec![rows[i].key], rows[i].image.clone(), rows[i].efficiency)), "End task");
         });
         let tex: Vec<_> = rows.iter().map(|r| s.icons.get(&r.info.path)).collect();
-        let mem_total = snap.perf.memory.total.max(1) as f32;
         let out = self.table.show(ui, &p, rows.len(), |_| String::new(), |_| true, selected, |row| {
             let x = rows[row.index];
             for (c, r) in row.cells() {
@@ -102,7 +101,7 @@ impl View {
                         n(percent(x.cpu))
                     }
                     5 => n(cpu_time(x.cpu_time)),
-                    6 => { row.heat(r, &p, x.memory as f32 / mem_total * 2.0); n(bytes(x.memory)) }
+                    6 => { row.heat(r, &p, snap.memory_share(x.memory) * 2.0); n(bytes(x.memory)) }
                     7 => n(x.threads.to_string()),
                     8 => n(x.handles.to_string()),
                     9 => t(x.info.arch),

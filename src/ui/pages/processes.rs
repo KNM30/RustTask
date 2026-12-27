@@ -196,6 +196,7 @@ impl View {
 
         let perf = &snap.perf;
         let total = |c: usize| match c {
+            2..=6 if !snap.measured() => "—".into(),
             2 => format!("{:.0}%", perf.cpu.total.last()),
             3 => format!("{:.0}%", perf.memory.used.last()),
             4 => byte_rate(snap.procs.iter().map(|p| p.io_rate).sum()),
@@ -210,7 +211,6 @@ impl View {
             tex.insert(m, s.icons.get(&snap.procs[m].info.path));
         }
         let open = &self.open;
-        let mem_total = perf.memory.total.max(1) as f32;
         let out = self.table.show(ui, &p, lines.len(), total, is_row, selected, |row| {
             let (proc_, sums_, group) = match &lines[row.index] {
                 Line::Section(n, count) => {
@@ -245,7 +245,7 @@ impl View {
                     }
                     1 => status(row, r, &p, proc_),
                     2 => { row.heat(r, &p, sums_.cpu / 100.0); row.text(r, true, &percent(sums_.cpu), p.text) }
-                    3 => { row.heat(r, &p, sums_.memory as f32 / mem_total * 2.0); row.text(r, true, &bytes(sums_.memory), p.text) }
+                    3 => { row.heat(r, &p, snap.memory_share(sums_.memory) * 2.0); row.text(r, true, &bytes(sums_.memory), p.text) }
                     4 => { row.heat(r, &p, (sums_.io / 200e6) as f32); row.text(r, true, &byte_rate(sums_.io), p.text) }
                     5 if !snap.net_known => row.text(r, true, "—", p.text3),
                     5 => { row.heat(r, &p, (sums_.net / 100e6) as f32); row.text(r, true, &bit_rate(sums_.net), p.text) }
