@@ -47,22 +47,41 @@ impl Counter {
 
     /// Every instance of a `(*)` counter.
     pub fn each(&self) -> Vec<(String, f64)> {
-        let Some(c) = self.0 else { return vec![] };
-        let (mut size, mut count) = (0, 0);
+        let mut out = vec![];
+        self.read(&mut vec![], |name, v| out.push((String::from_utf16_lossy(name), v)));
+        out
+    }
+
+    /// The same without a string per instance. `buf` can be kept, so Windows is asked only once.
+    pub fn read(&self, buf: &mut Vec<u64>, mut each: impl FnMut(&[u16], f64)) {
+        let Some(c) = self.0 else { return };
+        let mut count = 0;
         unsafe {
-            PdhGetFormattedCounterArrayW(c, FORMAT, &mut size, &mut count, None);
-            if size == 0 {
-                return vec![];
+            let mut size = (buf.len() * 8) as u32;
+            let mut r = PDH_MORE_DATA;
+            if size > 0 {
+                r = PdhGetFormattedCounterArrayW(c, FORMAT, &mut size, &mut count, Some(buf.as_mut_ptr() as _));
             }
-            let mut buf = vec![0u64; size as usize / 8 + 1];
-            if PdhGetFormattedCounterArrayW(c, FORMAT, &mut size, &mut count, Some(buf.as_mut_ptr() as _)) != 0 {
-                return vec![];
+            if r == PDH_MORE_DATA {
+                // Only a call without a buffer promises to tell the size.
+                size = 0;
+                PdhGetFormattedCounterArrayW(c, FORMAT, &mut size, &mut count, None);
+                if size == 0 {
+                    return;
+                }
+                // room for some new instances
+                *buf = vec![0; size as usize / 8 * 5 / 4 + 1];
+                size = (buf.len() * 8) as u32;
+                r = PdhGetFormattedCounterArrayW(c, FORMAT, &mut size, &mut count, Some(buf.as_mut_ptr() as _));
             }
-            std::slice::from_raw_parts(buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize)
-                .iter()
-                .filter(|i| i.FmtValue.CStatus <= 1)
-                .map(|i| (String::from_utf16_lossy(i.szName.as_wide()), i.FmtValue.Anonymous.doubleValue))
-                .collect()
+            if r != 0 {
+                return;
+            }
+            for i in std::slice::from_raw_parts(buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize) {
+                if i.FmtValue.CStatus <= 1 {
+                    each(i.szName.as_wide(), i.FmtValue.Anonymous.doubleValue);
+                }
+            }
         }
     }
 }

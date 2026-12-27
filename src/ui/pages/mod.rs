@@ -13,8 +13,54 @@ use super::widgets::*;
 use crate::settings::Page;
 use crate::sys::actions;
 use crate::sys::process::{Proc, ProcKey, tree};
+use crate::sys::sampler::Snapshot;
 use egui::*;
 use std::cmp::Ordering;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
+
+/// The last result, kept until what it was made from changes. Pages draw on every mouse move, the
+/// data changes once per sample.
+pub struct Memo<K, T>(Option<(K, Rc<T>)>);
+
+impl<K, T> Default for Memo<K, T> {
+    fn default() -> Self {
+        Memo(None)
+    }
+}
+
+impl<K: PartialEq, T> Memo<K, T> {
+    #[cfg(test)]
+    pub fn last(&self) -> Option<&T> {
+        self.0.as_ref().map(|x| &*x.1)
+    }
+
+    pub fn get(&mut self, key: K, make: impl FnOnce() -> T) -> Rc<T> {
+        match &self.0 {
+            Some((k, v)) if *k == key => v.clone(),
+            _ => {
+                let v = Rc::new(make());
+                self.0 = Some((key, v.clone()));
+                v
+            }
+        }
+    }
+}
+
+/// Names a snapshot without keeping its processes and their handles alive.
+pub struct SnapId(Weak<Snapshot>);
+
+impl SnapId {
+    pub fn of(s: &Arc<Snapshot>) -> Self {
+        SnapId(Arc::downgrade(s))
+    }
+}
+
+impl PartialEq for SnapId {
+    fn eq(&self, o: &Self) -> bool {
+        self.0.ptr_eq(&o.0)
+    }
+}
 
 /// Page title on the left, its actions on the right.
 pub fn toolbar(ui: &mut Ui, p: &Palette, title: &str, actions: impl FnOnce(&mut Ui)) {
@@ -139,5 +185,21 @@ pub fn process_tools(ui: &mut Ui, s: &mut Shared, selected: Option<(Vec<ProcKey>
     separator(ui, &p);
     if tool(ui, &p, glyph::RUN, "Run new task", true).on_hover_text("Ctrl+N").clicked() {
         s.dialog = Some(super::dialogs::Dialog::run());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_memo_is_made_again_only_for_a_new_key() {
+        let (a, b) = (Arc::new(Snapshot::default()), Arc::new(Snapshot::default()));
+        let mut made = 0;
+        let mut m = Memo::default();
+        for (s, sort) in [(&a, 0), (&a, 0), (&b, 0), (&b, 1), (&b, 1)] {
+            m.get((SnapId::of(s), sort), || made += 1);
+        }
+        assert_eq!(made, 3);
     }
 }

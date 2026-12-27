@@ -1,8 +1,10 @@
 //! Small safe wrappers shared by the rest of `sys`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::*;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Memory::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
 use windows::core::{PCWSTR, PWSTR};
@@ -83,6 +85,24 @@ pub fn explain(e: &windows::core::Error) -> String {
     }
     let m = e.message();
     if m.is_empty() { format!("Windows error {:#010x}", e.code().0) } else { m }
+}
+
+/// A file mapped read-only for as long as RustTask runs. Windows shares its pages with every other
+/// program that maps it, and loads only those that are used.
+pub fn map_file(path: &Path) -> Option<&'static [u8]> {
+    unsafe {
+        // Without FILE_SHARE_WRITE nobody can change the bytes while the handle is open, so it stays open.
+        let file = CreateFileW(PCWSTR(wide(path.to_str()?).as_ptr()), GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_DELETE, None, OPEN_EXISTING, Default::default(), None).map(Handle).ok()?;
+        let mut len = 0;
+        GetFileSizeEx(file.0, &mut len).ok()?;
+        let section = CreateFileMappingW(file.0, None, PAGE_READONLY, 0, 0, PCWSTR::null()).map(Handle).ok()?;
+        let view = MapViewOfFile(section.0, FILE_MAP_READ, 0, 0, 0);
+        if view.Value.is_null() {
+            return None;
+        }
+        std::mem::forget(file);
+        Some(std::slice::from_raw_parts(view.Value as *const u8, len as usize))
+    }
 }
 
 pub fn data_dir() -> PathBuf {
@@ -218,6 +238,13 @@ mod tests {
         assert_eq!(split_command("notepad file.txt", none), ("notepad".into(), "file.txt".into()));
         assert_eq!(split_command("cmd", none), ("cmd".into(), "".into()));
         assert_eq!(split_command("\"open", none), ("open".into(), "".into()));
+    }
+
+    #[test]
+    fn a_mapped_file_has_the_bytes_of_the_file() {
+        let font = PathBuf::from(expand_env(r"%SystemRoot%\Fonts\segoeui.ttf"));
+        assert!(map_file(&font).unwrap() == std::fs::read(&font).unwrap());
+        assert!(map_file(Path::new(r"C:\no such file")).is_none());
     }
 
     #[test]

@@ -158,6 +158,8 @@ pub struct PerfSampler {
     cores: Vec<[i64; 3]>,
     disk_facts: HashMap<u32, DiskFacts>,
     ticks: u64,
+    /// Seconds since all adapters were listed.
+    listed: f64,
 }
 
 impl PerfSampler {
@@ -181,6 +183,7 @@ impl PerfSampler {
             cores: vec![],
             disk_facts: HashMap::new(),
             ticks: 0,
+            listed: f64::MAX,
         }
     }
 
@@ -284,46 +287,76 @@ impl PerfSampler {
     }
 
     fn nets(&mut self, seconds: f64) {
-        let addresses = if self.ticks.is_multiple_of(10) { Some(addresses()) } else { None };
+        self.listed += seconds;
+        // Listing every adapter is slow, so in between only the known ones are read.
+        let known = if self.listed < LIST_ADAPTERS { self.perf.nets.iter().map(|n| adapter(n.luid)).collect::<Option<Vec<_>>>() } else { None };
+        let rows = match known {
+            Some(rows) if !rows.is_empty() => rows,
+            _ => {
+                let Some(rows) = adapters() else { return };
+                self.listed = 0.0;
+                rows
+            }
+        };
         let mut seen = vec![];
-        unsafe {
-            let mut table = std::ptr::null_mut();
-            if GetIfTable2(&mut table).is_err() {
-                return;
-            }
-            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-            for r in rows {
-                // bit 0: hardware interface, bit 1: a filter driver stacked on one
-                let flags = r.InterfaceAndOperStatusFlags._bitfield;
-                if r.OperStatus != IfOperStatusUp || flags & 1 == 0 || flags & 2 != 0 || r.Type == MIB_IF_TYPE_LOOPBACK {
-                    continue;
-                }
-                let luid = r.InterfaceLuid.Value;
-                seen.push(luid);
-                let nets = &mut self.perf.nets;
-                let i = nets.iter().position(|n| n.luid == luid).unwrap_or_else(|| {
-                    nets.push(Net { luid, octets: (r.OutOctets, r.InOctets), ..Default::default() });
-                    nets.len() - 1
-                });
-                let n = &mut nets[i];
-                n.alias = from_wide(&r.Alias);
-                n.adapter = from_wide(&r.Description);
-                n.wifi = r.Type == 71;
-                n.link = r.ReceiveLinkSpeed;
-                let rate = |now: u64, before: u64| (now.saturating_sub(before) as f64 * 8.0 / seconds.max(0.001)) as f32;
-                n.send.push(rate(r.OutOctets, n.octets.0));
-                n.receive.push(rate(r.InOctets, n.octets.1));
-                n.octets = (r.OutOctets, r.InOctets);
-            }
-            FreeMibTable(table as _);
+        let mut added = false;
+        for r in &rows {
+            let luid = unsafe { r.InterfaceLuid.Value };
+            seen.push(luid);
+            let nets = &mut self.perf.nets;
+            let i = nets.iter().position(|n| n.luid == luid).unwrap_or_else(|| {
+                added = true;
+                nets.push(Net { luid, octets: (r.OutOctets, r.InOctets), ..Default::default() });
+                nets.len() - 1
+            });
+            let n = &mut nets[i];
+            n.alias = from_wide(&r.Alias);
+            n.adapter = from_wide(&r.Description);
+            n.wifi = r.Type == 71;
+            n.link = r.ReceiveLinkSpeed;
+            let rate = |now: u64, before: u64| (now.saturating_sub(before) as f64 * 8.0 / seconds.max(0.001)) as f32;
+            n.send.push(rate(r.OutOctets, n.octets.0));
+            n.receive.push(rate(r.InOctets, n.octets.1));
+            n.octets = (r.OutOctets, r.InOctets);
         }
         self.perf.nets.retain(|n| seen.contains(&n.luid));
+        let addresses = if added || self.ticks.is_multiple_of(10) { Some(addresses()) } else { None };
         for n in &mut self.perf.nets {
             if let Some(a) = &addresses {
                 (n.ipv4, n.ipv6) = a.get(&n.luid).cloned().unwrap_or_default();
             }
         }
     }
+}
+
+/// Seconds until a newly connected adapter is noticed, at most (or one sample, if that is longer).
+const LIST_ADAPTERS: f64 = 5.0;
+
+/// A connected network card, as opposed to the many virtual layers Windows stacks on one.
+fn real(r: &MIB_IF_ROW2) -> bool {
+    // bit 0: hardware interface, bit 1: a filter driver stacked on one
+    let flags = r.InterfaceAndOperStatusFlags._bitfield;
+    r.OperStatus == IfOperStatusUp && flags & 1 != 0 && flags & 2 == 0 && r.Type != MIB_IF_TYPE_LOOPBACK
+}
+
+fn adapters() -> Option<Vec<MIB_IF_ROW2>> {
+    unsafe {
+        let mut table = std::ptr::null_mut();
+        if GetIfTable2(&mut table).is_err() {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let out = rows.iter().filter(|r| real(r)).copied().collect();
+        FreeMibTable(table as _);
+        Some(out)
+    }
+}
+
+/// None once the adapter is gone or disconnected.
+fn adapter(luid: u64) -> Option<MIB_IF_ROW2> {
+    let mut r = MIB_IF_ROW2::default();
+    r.InterfaceLuid.Value = luid;
+    (unsafe { GetIfEntry2(&mut r) }.is_ok() && real(&r)).then_some(r)
 }
 
 /// (busy %, kernel %) from idle, kernel-including-idle and user time.
@@ -529,6 +562,16 @@ mod tests {
         let f = smbios_memory(&t);
         assert_eq!((f.slots, f.used_slots, f.speed, f.form), (2, 1, 4800, "SODIMM"));
         smbios_memory(&t[..t.len() / 3]);
+    }
+
+    #[test]
+    fn one_adapter_reads_like_the_full_list() {
+        for r in adapters().unwrap() {
+            let one = adapter(unsafe { r.InterfaceLuid.Value }).unwrap();
+            assert_eq!((one.Alias, one.Description, one.Type), (r.Alias, r.Description, r.Type));
+            assert!(one.InOctets >= r.InOctets && one.OutOctets >= r.OutOctets);
+        }
+        assert!(adapter(u64::MAX).is_none());
     }
 
     #[test]

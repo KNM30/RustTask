@@ -38,6 +38,28 @@ pub struct GpuSampler {
     dedicated: Counter,
     shared: Counter,
     pub gpus: Vec<Gpu>,
+    buf: Vec<u64>,
+    names: Names,
+}
+
+/// Instance names already taken apart. They repeat in every sample.
+#[derive(Default)]
+struct Names(HashMap<Vec<u16>, Instance>);
+
+impl Names {
+    fn get(&mut self, name: &[u16]) -> &Instance {
+        if !self.0.contains_key(name) {
+            self.0.insert(name.into(), parse(&String::from_utf16_lossy(name)));
+        }
+        &self.0[name]
+    }
+
+    /// Starts over once most names belong to processes that have ended.
+    fn trim(&mut self, live: usize) {
+        if self.0.len() > live * 2 + 256 {
+            self.0.clear();
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Default)]
@@ -85,6 +107,8 @@ impl GpuSampler {
             dedicated: pdh.add(r"\GPU Adapter Memory(*)\Dedicated Usage"),
             shared: pdh.add(r"\GPU Adapter Memory(*)\Shared Usage"),
             gpus: adapters(),
+            buf: vec![],
+            names: Names::default(),
         }
     }
 
@@ -92,28 +116,33 @@ impl GpuSampler {
         let mut procs: HashMap<u32, ProcGpu> = HashMap::new();
         // (adapter, engine) → (type, load of all processes)
         let mut engines: HashMap<(u64, u32), (String, f64)> = HashMap::new();
-        for (name, v) in self.engine.each() {
-            let i = parse(&name);
+        let (buf, names, gpus) = (&mut self.buf, &mut self.names, &self.gpus);
+        let mut live = 0;
+        self.engine.read(buf, |name, v| {
+            live += 1;
+            let i = names.get(name);
             let e = engines.entry((i.luid, i.engine)).or_insert_with(|| (friendly(&i.kind), 0.0));
             e.1 += v;
             if v > 0.05 {
                 let p = procs.entry(i.pid).or_default();
                 if v as f32 > p.load {
                     p.load = (v as f32).min(100.0);
-                    let n = self.gpus.iter().position(|g| g.luid == i.luid).unwrap_or(0);
+                    let n = gpus.iter().position(|g| g.luid == i.luid).unwrap_or(0);
                     p.engine = format!("GPU {n} · {}", friendly(&i.kind));
                 }
             }
-        }
-        for (name, v) in self.process_memory.each() {
-            procs.entry(parse(&name).pid).or_default().memory += v as u64;
-        }
-        let memory = |c: &Counter| {
+        });
+        self.process_memory.read(buf, |name, v| {
+            live += 1;
+            procs.entry(names.get(name).pid).or_default().memory += v as u64;
+        });
+        let mut memory = |c: &Counter| {
             let mut m: HashMap<u64, f64> = HashMap::new();
-            c.each().iter().for_each(|(n, v)| *m.entry(parse(n).luid).or_default() += v);
+            c.read(buf, |n, v| *m.entry(names.get(n).luid).or_default() += v);
             m
         };
         let (dedicated, shared) = (memory(&self.dedicated), memory(&self.shared));
+        names.trim(live);
         for g in &mut self.gpus {
             // Several engines can share a type; like Task Manager, show the busiest of each.
             let mut by_type: HashMap<&str, f32> = HashMap::new();
@@ -182,6 +211,37 @@ fn temperature(luid: u64) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_names_match_and_do_not_pile_up() {
+        let wide = |pid: u32| format!("pid_{pid}_luid_0x0_0x1_phys_0_eng_0_engtype_3D").encode_utf16().collect::<Vec<_>>();
+        let mut n = Names::default();
+        for pid in [7, 8, 7] {
+            assert_eq!(n.get(&wide(pid)).pid, pid);
+        }
+        assert_eq!(n.0.len(), 2);
+        (0..300).for_each(|p| _ = n.get(&wide(p)));
+        n.trim(100);
+        assert_eq!(n.0.len(), 300);
+        n.trim(10);
+        assert!(n.0.is_empty());
+    }
+
+    #[test]
+    fn a_kept_buffer_reads_the_same_instances() {
+        let pdh = Pdh::new();
+        let c = pdh.add(r"\Process(*)\ID Process");
+        pdh.collect();
+        let want = c.each();
+        assert!(want.len() > 10);
+        // too small, then grown, then reused
+        let mut buf = vec![0; 4];
+        for _ in 0..2 {
+            let mut got = vec![];
+            c.read(&mut buf, |n, v| got.push((String::from_utf16_lossy(n), v)));
+            assert_eq!(got, want);
+        }
+    }
 
     #[test]
     fn instance_names_carry_process_adapter_and_engine() {

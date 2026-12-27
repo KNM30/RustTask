@@ -86,9 +86,9 @@ pub fn install_fonts(ctx: &Context) {
     let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("Fonts");
     let mut f = FontDefinitions::empty();
     let mut add = |name: &str, files: &[&str]| {
-        let found = files.iter().find_map(|n| std::fs::read(dir.join(n)).ok());
+        let found = files.iter().find_map(|n| crate::sys::win::map_file(&dir.join(n)));
         if let Some(d) = found {
-            f.font_data.insert(name.into(), Arc::new(FontData::from_owned(d)));
+            f.font_data.insert(name.into(), Arc::new(FontData::from_static(d)));
             return true;
         }
         false

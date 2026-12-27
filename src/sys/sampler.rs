@@ -85,6 +85,20 @@ fn parse_usage(text: &str) -> HashMap<String, Usage> {
         .collect()
 }
 
+/// Programs kept from earlier runs. Installers and updaters run once from a new folder each time and
+/// would otherwise pile up.
+const KEEP: usize = 500;
+
+/// Forgets the programs that used the least processor time.
+fn trim_usage(m: &mut HashMap<String, Usage>) {
+    if m.len() > KEEP {
+        let mut all: Vec<_> = std::mem::take(m).into_iter().collect();
+        all.sort_by_key(|(_, u)| std::cmp::Reverse(u.cpu_time));
+        all.truncate(KEEP);
+        m.extend(all);
+    }
+}
+
 fn format_usage(m: &HashMap<String, Usage>) -> String {
     m.values().map(|u| format!("{}\t{}\t{}\t{}\t{}\n", u.path, u.name.replace(['\t', '\n'], " "), u.cpu_time, u.io, u.network)).collect()
 }
@@ -103,6 +117,7 @@ impl Sampler {
             let mut procs = Processes::default();
             let list = procs.sample(0.0, 1);
             let mut usage = parse_usage(&std::fs::read_to_string(usage_file()).unwrap_or_default());
+            trim_usage(&mut usage);
             *l.lock().unwrap() = Arc::new(Snapshot { procs: list, usage: usage.values().cloned().collect(), ..Default::default() });
             ctx.request_repaint();
             let pdh = Pdh::new();
@@ -228,6 +243,16 @@ mod tests {
     fn minimized_samples_slowly_but_stays_paused() {
         assert_eq!([500, 1000, 4000, 0].map(|i| pause(i, true)), [4000, 4000, 4000, 0]);
         assert_eq!([500, 1000, 4000, 0].map(|i| pause(i, false)), [500, 1000, 4000, 0]);
+    }
+
+    #[test]
+    fn long_histories_lose_their_smallest_programs() {
+        let mut m: HashMap<_, _> = (0..KEEP as u64 + 20).map(|n| (n.to_string(), Usage { cpu_time: n, ..Default::default() })).collect();
+        trim_usage(&mut m);
+        assert_eq!((m.len(), m.values().map(|u| u.cpu_time).min()), (KEEP, Some(20)));
+        let before = m.clone();
+        trim_usage(&mut m);
+        assert_eq!(m, before);
     }
 
     #[test]

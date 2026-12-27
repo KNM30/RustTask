@@ -507,6 +507,31 @@ mod tests {
     }
 
     #[test]
+    fn the_kept_list_follows_search_and_groups() {
+        for page in [Page::Processes, Page::Details] {
+            let mut r = Rig::new(page, vec2(1080.0, 700.0));
+            // Ctrl holds the snapshot, so only the search differs between the frames
+            r.step(vec![Event::ModifiersChanged(Modifiers::CTRL)]);
+            let shown = |r: &mut Rig| {
+                r.step(vec![]);
+                if page == Page::Processes { r.app.processes.shown() } else { r.app.details.shown() }
+            };
+            let all = shown(&mut r);
+            r.app.s.search = "svchost".into();
+            let some = shown(&mut r);
+            r.app.s.search = "no such process".into();
+            assert_eq!(shown(&mut r), 0, "{page:?}");
+            assert!(some > 0 && some < all, "{page:?} {some} {all}");
+            r.app.s.search.clear();
+            assert_eq!(shown(&mut r), all, "{page:?}");
+            if page == Page::Processes {
+                r.app.s.settings.group = false;
+                assert!(shown(&mut r) < all, "without headings");
+            }
+        }
+    }
+
+    #[test]
     fn only_visible_rows_ask_for_icons() {
         let r = Rig::new(Page::Details, vec2(1080.0, 700.0));
         let asked = r.app.s.icons.asked();

@@ -16,11 +16,13 @@ pub struct View {
     table: Table,
     selected: Option<ProcKey>,
     reveal: bool,
+    /// Places in the snapshot's process list, for: snapshot, search, sorted column, descending
+    rows: Memo<(SnapId, String, usize, bool), Vec<usize>>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { table: Table::new("details", COLS, 0, false), selected: None, reveal: false }
+        View { table: Table::new("details", COLS, 0, false), selected: None, reveal: false, rows: Memo::default() }
     }
 }
 
@@ -55,6 +57,11 @@ fn order(c: usize, a: &Proc, b: &Proc) -> Ordering {
 }
 
 impl View {
+    #[cfg(test)]
+    pub fn shown(&self) -> usize {
+        self.rows.last().map_or(0, |r| r.len())
+    }
+
     pub fn reveal(&mut self, key: ProcKey) {
         self.selected = Some(key);
         self.reveal = true;
@@ -63,8 +70,19 @@ impl View {
     pub fn show(&mut self, ui: &mut Ui, s: &mut Shared, services: &mut services::View) {
         let snap = s.snap.clone();
         let p = s.p;
-        let mut rows: Vec<&Proc> = snap.procs.iter().filter(|x| s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, &x.info.user])).collect();
-        rows.sort_by(|a, b| if self.table.desc { order(self.table.sort, b, a) } else { order(self.table.sort, a, b) });
+        let (sort, desc) = (self.table.sort, self.table.desc);
+        let rows = self.rows.get((SnapId::of(&snap), s.search.clone(), sort, desc), || {
+            let mut rows: Vec<usize> = (0..snap.procs.len()).filter(|&i| {
+                let x = &snap.procs[i];
+                s.matches(&[&x.name, &x.image, &x.pid().to_string(), &x.info.company, &x.info.user])
+            }).collect();
+            rows.sort_by(|&a, &b| {
+                let (a, b) = (&snap.procs[a], &snap.procs[b]);
+                if desc { order(sort, b, a) } else { order(sort, a, b) }
+            });
+            rows
+        });
+        let rows: Vec<&Proc> = rows.iter().map(|&i| &snap.procs[i]).collect();
         let find = |k: Option<ProcKey>| k.and_then(|k| rows.iter().position(|r| r.key == k));
         let selected = find(self.selected);
         if self.reveal && !rows.is_empty() {

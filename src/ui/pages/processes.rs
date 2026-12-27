@@ -16,11 +16,22 @@ pub struct View {
     /// (process, is it the whole group?)
     selected: Option<(ProcKey, bool)>,
     open: HashSet<ProcKey>,
+    list: Memo<ListKey, List>,
+}
+
+/// Snapshot, search, sorted column, descending, sections, open groups
+type ListKey = (SnapId, String, usize, bool, bool, HashSet<ProcKey>);
+
+/// What the table shows, in order. Numbers are places in the snapshot's process list or in `groups`.
+struct List {
+    groups: Vec<Group>,
+    sums: HashMap<usize, Sum>,
+    lines: Vec<Line>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { table: Table::new("processes", COLS, 0, false), selected: None, open: HashSet::new() }
+        View { table: Table::new("processes", COLS, 0, false), selected: None, open: HashSet::new(), list: Memo::default() }
     }
 }
 
@@ -130,9 +141,13 @@ enum Line {
 }
 
 impl View {
-    pub fn show(&mut self, ui: &mut Ui, s: &mut Shared, details: &mut details::View, services: &mut services::View) {
-        let snap = s.snap.clone();
-        let p = s.p;
+    #[cfg(test)]
+    pub fn shown(&self) -> usize {
+        self.list.last().map_or(0, |l| l.lines.len())
+    }
+
+    fn list(&self, s: &Shared) -> List {
+        let snap = &s.snap;
         let groups = group(&snap.procs);
         let mut order_: Vec<(usize, Sum)> = groups
             .iter()
@@ -163,6 +178,17 @@ impl View {
                 lines.extend(g.members.iter().map(|&m| Line::Member(m)));
             }
         }
+        List { groups, sums, lines }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, s: &mut Shared, details: &mut details::View, services: &mut services::View) {
+        let snap = s.snap.clone();
+        let p = s.p;
+        let key = (SnapId::of(&snap), s.search.clone(), self.table.sort, self.table.desc, s.settings.group, self.open.clone());
+        let mut memo = std::mem::take(&mut self.list);
+        let list = memo.get(key, || self.list(s));
+        self.list = memo;
+        let List { groups, sums, lines } = &*list;
         let id_of = |l: &Line| match l {
             Line::Section(..) => None,
             Line::Group(g) => Some((snap.procs[groups[*g].root].key, true)),
